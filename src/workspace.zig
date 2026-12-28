@@ -1,0 +1,456 @@
+//! Finds every project in a repository, works out which depend on which, and
+//! runs an action across all of them in dependency order.
+
+const std = @import("std");
+const cache = @import("cache.zig");
+const eco = @import("ecosystem.zig");
+const plans = @import("plan.zig");
+const process = @import("process.zig");
+const Context = @import("context.zig").Context;
+const Exit = @import("context.zig").Exit;
+const Error = @import("context.zig").Error;
+const Status = process.Status;
+
+pub const Node = struct {
+    /// Path relative to the workspace root, "/"-separated.
+    id: []const u8,
+    dir: []const u8,
+    /// Usually one; more when a directory holds several manifests.
+    projects: []const eco.Project,
+    /// Indexes of the nodes that must finish first.
+    deps: []const usize = &.{},
+};
+
+pub const Workspace = struct {
+    root: []const u8,
+    nodes: []Node,
+
+    pub fn find(w: Workspace, id: []const u8) ?usize {
+        const wanted = std.mem.trimEnd(u8, if (std.mem.startsWith(u8, id, "./")) id[2..] else id, "/");
+        for (w.nodes, 0..) |node, i| if (std.mem.eql(u8, node.id, wanted)) return i;
+        return null;
+    }
+};
+
+/// The directory of grynz.toml, else the repository root, else `ctx.cwd`.
+pub fn rootDir(ctx: *Context) ![]const u8 {
+    if (ctx.config.root) |root| return root;
+    var dir: []const u8 = ctx.cwd;
+    while (true) {
+        if (try ctx.existsIn(dir, ".git")) return dir;
+        dir = std.fs.path.dirname(dir) orelse return ctx.cwd;
+    }
+}
+
+/// Dependencies and build output, never projects of their own.
+const skipped = [_][]const u8{
+    "node_modules", "target",   "vendor", "third_party", "dist", "build", "out", "zig-out",
+    "zig-cache",    "zig-pkg",  "venv",   "_build",      "deps", "bin",   "obj", "__pycache__",
+    "coverage",     "testdata",
+};
+
+pub fn isSkipped(name: []const u8) bool {
+    if (name.len > 0 and name[0] == '.') return true;
+    for (skipped) |s| if (std.mem.eql(u8, s, name)) return true;
+    return false;
+}
+
+pub fn discover(ctx: *Context) Error!Workspace {
+    const root = try rootDir(ctx);
+    var nodes: std.ArrayList(Node) = .empty;
+    try walk(ctx, root, root, &nodes, &.{}, 0);
+    for (try ctx.config.list(ctx.arena, &.{ "workspace", "include" })) |path| {
+        const dir = try std.fs.path.resolve(ctx.arena, &.{ root, path });
+        if (!ctx.isDir(dir)) return ctx.fail(Exit.usage, "grynz.toml: [workspace] include: no directory {s}", .{dir});
+        try walk(ctx, root, dir, &nodes, &.{}, 0);
+    }
+    const w: Workspace = .{ .root = root, .nodes = nodes.items };
+    try connect(ctx, w);
+    return w;
+}
+
+fn walk(ctx: *Context, root: []const u8, dir: []const u8, nodes: *std.ArrayList(Node), owners: []const *const eco.Ecosystem, depth: usize) Error!void {
+    if (depth > 12) return;
+    const id = try eco.relative(ctx, root, dir);
+    for (nodes.items) |node| if (std.mem.eql(u8, node.id, id)) return;
+
+    var mine: std.ArrayList(eco.Project) = .empty;
+    var below: std.ArrayList(*const eco.Ecosystem) = .empty;
+    try below.appendSlice(ctx.arena, owners);
+    for (try eco.detect(ctx, dir)) |project| {
+        const owned = for (owners) |o| {
+            if (o == project.ecosystem) break true;
+        } else false;
+        if (owned) continue;
+        try mine.append(ctx.arena, project);
+        if (project.ecosystem.ownsNested) |owns| if (try owns(ctx, dir)) try below.append(ctx.arena, project.ecosystem);
+    }
+    if (mine.items.len > 0) try nodes.append(ctx.arena, .{ .id = id, .dir = dir, .projects = mine.items });
+
+    const ignored = try ctx.config.list(ctx.arena, &.{ "workspace", "ignore" });
+    next: for (try eco.subdirs(ctx, dir)) |name| {
+        if (isSkipped(name)) continue;
+        const child = try ctx.join(&.{ dir, name });
+        const child_id = try eco.relative(ctx, root, child);
+        for (ignored) |path| if (std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), child_id)) continue :next;
+        // A nested repository, such as a submodule, manages itself.
+        if (try ctx.existsIn(child, ".git")) continue;
+        try walk(ctx, root, child, nodes, below.items, depth + 1);
+    }
+}
+
+fn connect(ctx: *Context, w: Workspace) Error!void {
+    for (w.nodes, 0..) |*node, i| {
+        var deps: std.ArrayList(usize) = .empty;
+        for (node.projects) |project| {
+            const collect = project.ecosystem.links orelse continue;
+            var links: eco.Links = .{ .ctx = ctx, .dir = node.dir };
+            try collect(&links);
+            for (links.paths.items) |path| if (containing(w, path)) |j| try add(ctx, &deps, i, j);
+            for (links.names.items) |name| for (w.nodes, 0..) |other, j| for (other.projects) |p| {
+                if (p.ecosystem == project.ecosystem and std.mem.eql(u8, p.name, name)) try add(ctx, &deps, i, j);
+            };
+        }
+        for (try eco.projectSetting(ctx, node.dir, "depends") orelse &.{}) |id| {
+            const j = w.find(id) orelse return ctx.fail(Exit.usage, "grynz.toml: [project.\"{s}\"] depends on '{s}', which is not a project here.\n  See 'grynz graph' for the names.", .{ node.id, id });
+            try add(ctx, &deps, i, j);
+        }
+        node.deps = deps.items;
+    }
+    if (ctx.config.raw == .object) if (ctx.config.raw.object.get("project")) |table| for (table.object.keys()) |id| {
+        if (w.find(id) == null) return ctx.fail(Exit.usage, "grynz.toml configures [project.\"{s}\"], but there is no project in that directory", .{id});
+    };
+    try rejectCycles(ctx, w);
+}
+
+/// The node at `path`, or the closest one above it that builds it.
+fn containing(w: Workspace, path: []const u8) ?usize {
+    var best: ?usize = null;
+    for (w.nodes, 0..) |node, i| {
+        const inside = std.mem.eql(u8, path, node.dir) or
+            (std.mem.startsWith(u8, path, node.dir) and path.len > node.dir.len and std.fs.path.isSep(path[node.dir.len]));
+        if (!inside) continue;
+        if (best == null or node.dir.len > w.nodes[best.?].dir.len) best = i;
+    }
+    return best;
+}
+
+fn add(ctx: *Context, deps: *std.ArrayList(usize), from: usize, to: usize) !void {
+    if (from == to or std.mem.indexOfScalar(usize, deps.items, to) != null) return;
+    try deps.append(ctx.arena, to);
+}
+
+fn rejectCycles(ctx: *Context, w: Workspace) Error!void {
+    const state = try ctx.arena.alloc(enum { new, active, done }, w.nodes.len);
+    @memset(state, .new);
+    var path: std.ArrayList(usize) = .empty;
+    const Visit = struct {
+        fn visit(c: *Context, ws: Workspace, s: @TypeOf(state), p: *std.ArrayList(usize), i: usize) Error!void {
+            if (s[i] == .done) return;
+            if (s[i] == .active) {
+                var out: std.Io.Writer.Allocating = .init(c.arena);
+                const start = std.mem.indexOfScalar(usize, p.items, i).?;
+                for (p.items[start..]) |j| out.writer.print("{s} -> ", .{ws.nodes[j].id}) catch return error.OutOfMemory;
+                return c.fail(Exit.failure, "these projects depend on each other: {s}{s}", .{ out.written(), ws.nodes[i].id });
+            }
+            s[i] = .active;
+            try p.append(c.arena, i);
+            for (ws.nodes[i].deps) |j| try visit(c, ws, s, p, j);
+            _ = p.pop();
+            s[i] = .done;
+        }
+    };
+    for (0..w.nodes.len) |i| try Visit.visit(ctx, w, state, &path, i);
+}
+
+pub const RunOptions = struct {
+    action: eco.Action,
+    release: bool = false,
+    args: []const []const u8 = &.{},
+    /// Project paths to limit the run to, together with what they depend on.
+    only: []const []const u8 = &.{},
+    jobs: ?usize = null,
+    keep_going: bool = false,
+    use_cache: bool = true,
+};
+
+pub const Task = struct {
+    node: usize,
+    plan: plans.Plan,
+    /// Indexes into the task list.
+    deps: []const usize = &.{},
+    state: enum { waiting, running, ok, cached, failed, skipped } = .waiting,
+    status: Status = .ok,
+    key: ?cache.Key = null,
+};
+
+/// Plans every task before anything starts, in an order where dependencies come
+/// first. Projects that cannot do the action are left out.
+pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
+    const wanted = try ctx.arena.alloc(bool, w.nodes.len);
+    @memset(wanted, options.only.len == 0);
+    for (options.only) |name| {
+        const id = try eco.relative(ctx, w.root, try ctx.absolute(name));
+        const i = w.find(id) orelse w.find(name) orelse return ctx.fail(Exit.usage, "'{s}' is not a project in this repository. See 'grynz graph'.", .{name});
+        mark(w, wanted, i);
+    }
+
+    var order: std.ArrayList(usize) = .empty;
+    const seen = try ctx.arena.alloc(bool, w.nodes.len);
+    @memset(seen, false);
+    for (0..w.nodes.len) |i| if (wanted[i]) try visitInOrder(ctx, w, seen, &order, i);
+
+    const task_of = try ctx.arena.alloc(?usize, w.nodes.len);
+    @memset(task_of, null);
+    var tasks: std.ArrayList(Task) = .empty;
+    for (order.items) |i| {
+        const node = w.nodes[i];
+        if (try covered(ctx, w, i, options.action)) continue;
+        const choice = eco.choose(ctx, node.dir, .{
+            .action = options.action,
+            .dir = node.dir,
+            .args = options.args,
+            .release = options.release and releases(node),
+        }, null) catch |err| {
+            if (err == error.Reported and ctx.failure.?.inapplicable) {
+                ctx.failure = null;
+                continue;
+            }
+            return err;
+        };
+        try process.check(ctx, choice.plan);
+        task_of[i] = tasks.items.len;
+        try tasks.append(ctx.arena, .{ .node = i, .plan = choice.plan });
+    }
+    // A project left out still passes its own dependencies on.
+    for (tasks.items) |*task| {
+        var deps: std.ArrayList(usize) = .empty;
+        @memset(seen, false);
+        try collectDeps(ctx, w, task_of, seen, &deps, task.node);
+        task.deps = deps.items;
+    }
+    return tasks.items;
+}
+
+fn releases(node: Node) bool {
+    for (node.projects) |p| if (p.ecosystem.release) return true;
+    return false;
+}
+
+fn mark(w: Workspace, wanted: []bool, i: usize) void {
+    if (wanted[i]) return;
+    wanted[i] = true;
+    for (w.nodes[i].deps) |j| mark(w, wanted, j);
+}
+
+fn visitInOrder(ctx: *Context, w: Workspace, seen: []bool, order: *std.ArrayList(usize), i: usize) !void {
+    if (seen[i]) return;
+    seen[i] = true;
+    for (w.nodes[i].deps) |j| try visitInOrder(ctx, w, seen, order, j);
+    try order.append(ctx.arena, i);
+}
+
+fn collectDeps(ctx: *Context, w: Workspace, task_of: []const ?usize, seen: []bool, out: *std.ArrayList(usize), i: usize) !void {
+    for (w.nodes[i].deps) |j| {
+        if (seen[j]) continue;
+        seen[j] = true;
+        if (task_of[j]) |t| try out.append(ctx.arena, t) else try collectDeps(ctx, w, task_of, seen, out, j);
+    }
+}
+
+fn covered(ctx: *Context, w: Workspace, i: usize, action: eco.Action) Error!bool {
+    const node = w.nodes[i];
+    for (w.nodes, 0..) |other, j| {
+        if (i == j or !isInside(node.dir, other.dir)) continue;
+        for (other.projects) |p| {
+            const covers = p.ecosystem.covers orelse continue;
+            if (node.projects.len == 1 and node.projects[0].ecosystem == p.ecosystem and try covers(ctx, other.dir, action)) return true;
+        }
+    }
+    return false;
+}
+
+fn isInside(path: []const u8, dir: []const u8) bool {
+    return path.len > dir.len and std.mem.startsWith(u8, path, dir) and std.fs.path.isSep(path[dir.len]);
+}
+
+const Runner = struct {
+    ctx: *Context,
+    w: Workspace,
+    tasks: []Task,
+    options: RunOptions,
+    mutex: std.Io.Mutex = .init,
+    changed: std.Io.Condition = .init,
+    failed: bool = false,
+    finished: usize = 0,
+
+    fn next(r: *Runner) ?usize {
+        for (r.tasks, 0..) |*task, i| {
+            if (task.state != .waiting) continue;
+            var ready = true;
+            for (task.deps) |d| switch (r.tasks[d].state) {
+                .ok, .cached => {},
+                .failed, .skipped => {
+                    r.skip(task);
+                    ready = false;
+                    break;
+                },
+                .waiting, .running => ready = false,
+            };
+            if (task.state != .waiting) continue;
+            const stopping = (r.failed and !r.options.keep_going) or process.interrupts.requested.load(.monotonic);
+            if (stopping) {
+                r.skip(task);
+                continue;
+            }
+            if (ready) return i;
+        }
+        return null;
+    }
+
+    fn skip(r: *Runner, task: *Task) void {
+        task.state = .skipped;
+        r.finished += 1;
+        r.changed.broadcast(r.ctx.io);
+    }
+
+    fn worker(r: *Runner) void {
+        const io = r.ctx.io;
+        // Workers must not share the writers or the failure slot.
+        var ctx = r.ctx.*;
+        var nothing: std.Io.Writer.Discarding = .init(&.{});
+        ctx.out = &nothing.writer;
+        ctx.err = &nothing.writer;
+        while (true) {
+            r.mutex.lockUncancelable(io);
+            const i = while (true) {
+                if (r.next()) |found| break found;
+                if (r.finished == r.tasks.len) {
+                    r.mutex.unlock(io);
+                    return;
+                }
+                r.changed.waitUncancelable(io, &r.mutex);
+            };
+            r.tasks[i].state = .running;
+            r.mutex.unlock(io);
+
+            const outcome = perform(r, &ctx, &r.tasks[i]);
+
+            r.mutex.lockUncancelable(io);
+            r.tasks[i].state = outcome.state;
+            r.tasks[i].status = outcome.status;
+            if (outcome.state == .failed) r.failed = true;
+            r.finished += 1;
+            r.report(r.tasks[i], outcome);
+            r.changed.broadcast(io);
+            r.mutex.unlock(io);
+        }
+    }
+
+    const Outcome = struct {
+        state: @FieldType(Task, "state"),
+        status: Status = .ok,
+        output: []const u8 = "",
+        note: ?[]const u8 = null,
+        millis: i64 = 0,
+    };
+
+    fn perform(r: *Runner, ctx: *Context, task: *Task) Outcome {
+        const start = std.Io.Timestamp.now(ctx.io, .awake);
+        var outcome = attempt(r, ctx, task) catch |err| Outcome{
+            .state = .failed,
+            .status = .{ .code = if (ctx.failure) |f| f.code else 1 },
+            .output = if (ctx.failure) |f| f.message else @errorName(err),
+        };
+        outcome.millis = start.untilNow(ctx.io, .awake).toMilliseconds();
+        return outcome;
+    }
+
+    fn attempt(r: *Runner, ctx: *Context, task: *Task) Error!Outcome {
+        const node = r.w.nodes[task.node];
+        const entry = if (r.options.use_cache) try cache.prepare(ctx, r.w, node, r.options.action, task.plan, try r.depKeys(ctx, task)) else null;
+        if (entry) |e| {
+            task.key = e.key;
+            if (e.enabled) if (try cache.restore(ctx, e)) |log| return .{ .state = .cached, .output = log };
+        }
+
+        // Both streams go to one file, which keeps their order.
+        const dir = try ctx.join(&.{ ctx.home, "run" });
+        const cwd = std.Io.Dir.cwd();
+        cwd.createDirPath(ctx.io, dir) catch |err| return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
+        const log_path = try ctx.print("{s}.log", .{try @import("languages.zig").scratchDir(ctx)});
+        const log = try process.createLog(ctx, log_path);
+        defer cwd.deleteFile(ctx.io, log_path) catch {};
+        const status = status: {
+            defer log.close(ctx.io);
+            break :status try process.runLogged(ctx, task.plan, log);
+        };
+        const output = try ctx.read(log_path) orelse "";
+        var outcome: Outcome = .{ .state = if (status.success()) .ok else .failed, .status = status, .output = output };
+        if (entry) |e| if (e.enabled and status.success()) {
+            outcome.note = try cache.store(ctx, r.w, node, e, output);
+        };
+        return outcome;
+    }
+
+    fn depKeys(r: *Runner, ctx: *Context, task: *Task) ![]const cache.Key {
+        var keys: std.ArrayList(cache.Key) = .empty;
+        for (task.deps) |d| if (r.tasks[d].key) |key| try keys.append(ctx.arena, key);
+        return keys.items;
+    }
+
+    fn report(r: *Runner, task: Task, outcome: Outcome) void {
+        const ctx = r.ctx;
+        const id = r.w.nodes[task.node].id;
+        const mark_text = switch (outcome.state) {
+            .ok => ctx.style(.green, "ok"),
+            .cached => ctx.style(.cyan, "cached"),
+            else => ctx.style(.red, "failed"),
+        };
+        ctx.out.print("{s} {s} {s}\n", .{ mark_text, ctx.style(.bold, id), ctx.style(.dim, duration(ctx, outcome.millis)) }) catch {};
+        // A cached success has been seen before; do not repeat its output.
+        if (outcome.state != .cached and outcome.output.len > 0) {
+            var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, outcome.output, "\r\n"), '\n');
+            while (lines.next()) |line| ctx.out.print("  {s}\n", .{std.mem.trimEnd(u8, line, "\r")}) catch {};
+        }
+        if (outcome.note) |text| ctx.out.print("  {s}\n", .{ctx.style(.yellow, text)}) catch {};
+        ctx.out.flush() catch {};
+    }
+};
+
+pub fn duration(ctx: *Context, millis: i64) []const u8 {
+    const seconds = @as(f64, @floatFromInt(millis)) / 1000;
+    return (if (millis < 1000) ctx.print("{d}ms", .{millis}) else ctx.print("{d:.1}s", .{seconds})) catch "";
+}
+
+pub fn runAll(ctx: *Context, w: Workspace, tasks: []Task, options: RunOptions) Error!Status {
+    const start = std.Io.Timestamp.now(ctx.io, .awake);
+    var runner: Runner = .{ .ctx = ctx, .w = w, .tasks = tasks, .options = options };
+    // Most build tools are parallel themselves, so stay well below the CPU count.
+    const cpus = std.Thread.getCpuCount() catch 4;
+    const jobs = @min(tasks.len, @min(options.jobs orelse @max(2, cpus / 4), 64));
+    var group: std.Io.Group = .init;
+    var started: usize = 0;
+    while (started < jobs) : (started += 1) group.concurrent(ctx.io, Runner.worker, .{&runner}) catch break;
+    if (started == 0) runner.worker();
+    group.await(ctx.io) catch {};
+
+    var counts = std.enums.EnumArray(@FieldType(Task, "state"), usize).initFill(0);
+    var status: Status = .ok;
+    for (tasks) |task| {
+        counts.getPtr(task.state).* += 1;
+        if (task.state == .failed and status.success()) status = task.status;
+    }
+    if (counts.get(.skipped) > 0) {
+        ctx.out.writeAll(ctx.style(.yellow, "skipped")) catch {};
+        for (tasks) |task| if (task.state == .skipped) ctx.out.print(" {s}", .{w.nodes[task.node].id}) catch {};
+        ctx.out.writeAll("\n") catch {};
+    }
+    ctx.out.print("\n{t}: {d} ok, {d} cached, {d} failed, {d} skipped in {s}\n", .{
+        options.action,      counts.get(.ok),      counts.get(.cached),
+        counts.get(.failed), counts.get(.skipped), duration(ctx, start.untilNow(ctx.io, .awake).toMilliseconds()),
+    }) catch {};
+    // Interrupted before anything failed: still not a success.
+    if (status.success() and counts.get(.skipped) > 0) return .{ .code = 130 };
+    return status;
+}
