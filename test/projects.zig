@@ -126,6 +126,14 @@ test "graph finds projects and edges, and skips node_modules" {
     try testing.expect(std.mem.indexOf(u8, result.out, "junk") == null);
 }
 
+test "bare grynz lists the projects of a repository" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, "");
+    try s.expect(&.{}, 0, "apps/web Node.js\n  needs libs/ui\n");
+    try s.expect(&.{}, 0, "grynz build --all");
+}
+
 test "--all runs dependencies first" {
     const s = try Sandbox.init();
     defer s.deinit();

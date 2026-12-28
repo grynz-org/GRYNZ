@@ -205,7 +205,17 @@ fn info(ctx: *Context, options: cli.Options) Error!Status {
         return .ok;
     }
     if (found.len == 0) {
-        cli.writeHelp(ctx.out) catch {};
+        // Only look below a directory known to be a repository; scanning a
+        // home directory would take minutes.
+        const known = ctx.config.root != null or try ctx.existsIn(try workspace.rootDir(ctx), ".git");
+        const w: workspace.Workspace = if (known) try workspace.discover(ctx) else .{ .root = ctx.cwd, .nodes = &.{} };
+        if (w.nodes.len == 0) {
+            cli.writeHelp(ctx.out) catch {};
+            return .ok;
+        }
+        write(ctx, "{s}\n\n", .{ctx.style(.dim, w.root)});
+        writeNodes(ctx, w);
+        write(ctx, "\nWork on all of them with 'grynz build --all', or go into one and run 'grynz'.\n", .{});
         return .ok;
     }
     for (found) |p| write(ctx, "{s} {s}\n{s}\n", .{
@@ -271,13 +281,17 @@ fn graph(ctx: *Context, options: cli.Options) Error!Status {
         return .ok;
     }
     if (w.nodes.len == 0) return ctx.fail(Exit.usage, "found no projects in {s}", .{w.root});
+    writeNodes(ctx, w);
+    return .ok;
+}
+
+fn writeNodes(ctx: *Context, w: workspace.Workspace) void {
     for (w.nodes) |node| {
         write(ctx, "{s}", .{ctx.style(.bold, node.id)});
         for (node.projects) |p| write(ctx, " {s}", .{ctx.style(.dim, p.ecosystem.name)});
         write(ctx, "\n", .{});
         for (node.deps) |d| write(ctx, "  needs {s}\n", .{w.nodes[d].id});
     }
-    return .ok;
 }
 
 fn writeGraph(ctx: *Context, w: workspace.Workspace) !void {
