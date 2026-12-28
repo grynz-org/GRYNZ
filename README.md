@@ -22,6 +22,7 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 | Command | What it does |
 | --- | --- |
 | `grynz` | Show what this project is and what each command would run |
+| `grynz new <language> <name>` | Start a project |
 | `grynz setup [dir...]` | Install the toolchains and dependencies a repository needs |
 | `grynz build [file\|dir]` | Compile a source file, or build the project |
 | `grynz run [file\|dir] [args]` | Run a source file or the project |
@@ -42,6 +43,16 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 - With `run`, options go **before** the file or directory. Everything after it goes to the program: `grynz run --release main.rs --port 80`.
 - With the other commands, everything after `--` goes to the underlying tool: `grynz test -- --nocapture`.
 - The exit status is that of the program or tool that ran. GRYNZ's own errors are `1`, `2` for wrong usage and `127` for a missing tool.
+
+## New projects
+
+```sh
+grynz new rust hello
+cd hello
+grynz run
+```
+
+`grynz new` on its own lists the languages. Where a language has a generator, GRYNZ runs it: `cargo new`, `zig init`, `uv init`, `dotnet new`, `mix new`, `rebar3 new` or `gradle init`. Elsewhere it writes a few files that build and run as they are. Options for the generator go after `--`, as in `grynz new rust hello -- --lib`. A directory that already has something in it is left alone.
 
 ## Single files
 
@@ -87,7 +98,7 @@ GRYNZ looks for a manifest in the current directory, then in the ones above it.
 
 A `Makefile` or `justfile` often sits beside one of the others. Then it fills gaps: if a Python project has no way to `clean` but its `Makefile` does, that is what runs. `--as make` prefers it for one command. With `--all`, a `Makefile` above or inside another project is left out: it usually just calls the others, or regenerates files for them. Name its directory under `[project."..."]` in `grynz.toml` to include it.
 
-When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Where both are needed, as with the dependencies of a Rust and Node.js project, it does both. Not every command exists everywhere: CMake, for example, does not record which program to run.
+When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Where both are needed, as with the dependencies of a Rust and Node.js project, it does both. Not every command exists everywhere: PHP, for example, needs no building.
 
 ### Linting, formatting and cleaning
 
@@ -230,6 +241,7 @@ src/
   languages/                   one file per language, for single files
   ecosystems/                  one file per project type
   plan.zig, process.zig        what to run, and running it
+  scaffold.zig                 starting a project
   workspace.zig, cache.zig     --all and the build cache
   toolchain.zig, doctor.zig    installing and checking tools
   setup.zig                    preparing a cloned repository
