@@ -76,14 +76,17 @@ fn strings(arena: std.mem.Allocator, value: std.json.Value) ![]const []const u8 
     }
 }
 
-/// Finds and reads grynz.toml in `ctx.cwd` or the closest parent directory.
-pub fn load(ctx: *Context, profile: ?[]const u8) Error!void {
-    var dir: []const u8 = ctx.cwd;
-    while (true) {
-        if (try ctx.readIn(dir, file_name)) |text| return apply(ctx, dir, text, profile);
-        // A repository is the widest scope a config file can have.
-        if (try ctx.existsIn(dir, ".git")) break;
-        dir = std.fs.path.dirname(dir) orelse break;
+/// Finds and reads grynz.toml in the first of `starts` or its closest parent
+/// that has one, then the same for the next.
+pub fn load(ctx: *Context, starts: []const []const u8, profile: ?[]const u8) Error!void {
+    for (starts) |start| {
+        var dir = start;
+        while (true) {
+            if (try ctx.readIn(dir, file_name)) |text| return apply(ctx, dir, text, profile);
+            // A repository is the widest scope a config file can have.
+            if (try ctx.existsIn(dir, ".git")) break;
+            dir = std.fs.path.dirname(dir) orelse break;
+        }
     }
     if (profile) |name| return ctx.fail(Exit.usage, "--profile {s} needs a grynz.toml with a [profile.{s}] table", .{ name, name });
 }

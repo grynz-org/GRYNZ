@@ -35,7 +35,7 @@ pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
         .toolchain => return toolchains(ctx, options),
         .cache => return caches(ctx, options),
         else => {
-            try config.load(ctx, options.profile);
+            try config.load(ctx, try configFrom(ctx, options), options.profile);
             return switch (options.command) {
                 .info => info(ctx, options),
                 .doctor => diagnose(ctx, options),
@@ -47,6 +47,14 @@ pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
         },
     }
     return .ok;
+}
+
+/// 'grynz build api' means the same as 'grynz build' inside api.
+fn configFrom(ctx: *Context, options: cli.Options) Error![]const []const u8 {
+    const target = options.target() orelse return ctx.arena.dupe([]const u8, &.{ctx.cwd});
+    if (options.all or options.command == .new) return ctx.arena.dupe([]const u8, &.{ctx.cwd});
+    const path = try ctx.absolute(target);
+    return ctx.arena.dupe([]const u8, &.{ if (ctx.isDir(path)) path else std.fs.path.dirname(path) orelse ctx.cwd, ctx.cwd });
 }
 
 /// build, run, test and deps.
