@@ -184,16 +184,23 @@ pub const Task = struct {
     key: ?cache.Key = null,
 };
 
-/// Plans every task before anything starts, in an order where dependencies come
-/// first. Projects that cannot do the action are left out.
-pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
+/// Marks the projects named in `only` and everything they depend on; all of
+/// them when nothing is named.
+pub fn selection(ctx: *Context, w: Workspace, only: []const []const u8) Error![]const bool {
     const wanted = try ctx.arena.alloc(bool, w.nodes.len);
-    @memset(wanted, options.only.len == 0);
-    for (options.only) |name| {
+    @memset(wanted, only.len == 0);
+    for (only) |name| {
         const id = try eco.relative(ctx, w.root, try ctx.absolute(name));
         const i = w.find(id) orelse w.find(name) orelse return ctx.fail(Exit.usage, "'{s}' is not a project in this repository. See 'grynz graph'.", .{name});
         mark(w, wanted, i);
     }
+    return wanted;
+}
+
+/// Plans every task before anything starts, in an order where dependencies come
+/// first. Projects that cannot do the action are left out.
+pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
+    const wanted = try selection(ctx, w, options.only);
 
     var order: std.ArrayList(usize) = .empty;
     const seen = try ctx.arena.alloc(bool, w.nodes.len);
@@ -218,7 +225,6 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
             }
             return err;
         };
-        try process.check(ctx, choice.plan);
         task_of[i] = tasks.items.len;
         try tasks.append(ctx.arena, .{ .node = i, .plan = choice.plan });
     }
@@ -368,6 +374,7 @@ const Runner = struct {
 
     fn attempt(r: *Runner, ctx: *Context, task: *Task) Error!Outcome {
         const node = r.w.nodes[task.node];
+        if (task.plan.managed) |list| ctx.managed = list;
         const entry = if (r.options.use_cache) try cache.prepare(ctx, r.w, node, r.options.action, task.plan, try r.depKeys(ctx, task)) else null;
         if (entry) |e| {
             task.key = e.key;

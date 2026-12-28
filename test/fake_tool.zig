@@ -8,16 +8,19 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [1024]u8 = undefined;
     var out = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, arena);
-    _ = it.next();
+    const self = it.next().?;
     const env = init.environ_map;
+    // Tests that need several versions put one in a file beside the program.
+    const own = std.Io.Dir.cwd().readFileAlloc(init.io, try std.fmt.allocPrint(arena, "{s}.version", .{self}), arena, .limited(64)) catch null;
     try out.interface.writeAll("fake:");
     while (it.next()) |arg| {
         if (std.mem.eql(u8, arg, "--version")) {
-            try out.interface.print(" version {s}\n", .{env.get("FAKE_VERSION") orelse "1.2.3"});
+            try out.interface.print(" version {s}\n", .{own orelse env.get("FAKE_VERSION") orelse "1.2.3"});
             return out.interface.flush();
         }
         try out.interface.print(" [{s}]", .{arg});
     }
+    if (own) |v| try out.interface.print(" @{s}", .{v});
     if (env.get("FAKE_ENV")) |name| try out.interface.print(" {s}={s}", .{ name, env.get(name) orelse "(unset)" });
     try out.interface.writeAll("\n");
     // Lets cache tests see whether the tool really ran and what it produced.

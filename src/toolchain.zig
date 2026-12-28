@@ -2,8 +2,9 @@
 //! official downloads. Nothing outside that directory changes, and every
 //! archive must match its published SHA-256 before it is unpacked.
 //!
-//! Layout: <home>/toolchains/<name>/<version>/..., with the selected version in
-//! <home>/toolchains/<name>/current.
+//! Layout: <home>/toolchains/<name>/<version>/..., with the default version in
+//! <home>/toolchains/<name>/current. A project that asks for another installed
+//! version gets that one instead.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -14,6 +15,7 @@ const tools = @import("tools.zig");
 const versions = @import("version.zig");
 const Context = @import("context.zig").Context;
 const Managed = @import("context.zig").Managed;
+const Installed = @import("context.zig").Installed;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 const Value = std.json.Value;
@@ -28,19 +30,48 @@ const Download = struct { version: []const u8, url: []const u8, sha256: []const 
 const Source = struct {
     name: []const u8,
     about: []const u8,
-    /// Finds the newest download matching `wanted`, or the default version.
-    find: *const fn (*Context, wanted: ?[]const u8) Error!Download,
+    /// The program whose version is the toolchain's version.
+    tool: *const tools.Spec,
+    /// Finds the newest download matching `wanted`, or the usual choice.
+    find: ?*const fn (*Context, wanted: ?[]const u8) Error!Download = null,
+    /// For tools published as plain GitHub releases, instead of `find`.
+    github: ?Github = null,
     /// Directory holding the executables, inside the unpacked toolchain.
-    bin: []const u8,
+    bin: []const u8 = "",
 };
 
+/// "{v}" in `file` stands for the version.
+const Github = struct { repository: []const u8, tag_prefix: []const u8, file: []const u8 };
+
+const archive_ext = if (os == .windows) ".zip" else ".tar.gz";
+
 const sources = [_]Source{
-    .{ .name = "zig", .about = "Zig, which also compiles C and C++", .find = findZig, .bin = "" },
-    .{ .name = "go", .about = "Go", .find = findGo, .bin = "bin" },
-    .{ .name = "node", .about = "Node.js and npm; runs JavaScript and TypeScript", .find = findNode, .bin = if (os == .windows) "" else "bin" },
-    .{ .name = "python", .about = "Python (python-build-standalone)", .find = findPython, .bin = if (os == .windows) "" else "bin" },
-    .{ .name = "java", .about = "Java JDK (Eclipse Temurin)", .find = findJava, .bin = if (os == .macos) "Contents/Home/bin" else "bin" },
-    .{ .name = "kotlin", .about = "Kotlin compiler; needs java", .find = findKotlin, .bin = "bin" },
+    .{ .name = "zig", .about = "Zig, which also compiles C and C++", .tool = &tools.zig, .find = findZig },
+    .{ .name = "go", .about = "Go", .tool = &tools.go, .find = findGo, .bin = "bin" },
+    .{ .name = "node", .about = "Node.js and npm; runs JavaScript and TypeScript", .tool = &tools.node, .find = findNode, .bin = if (os == .windows) "" else "bin" },
+    .{ .name = "python", .about = "Python (python-build-standalone)", .tool = &tools.python, .find = findPython, .bin = if (os == .windows) "" else "bin" },
+    .{ .name = "java", .about = "Java JDK (Eclipse Temurin)", .tool = &tools.java, .find = findJava, .bin = if (os == .macos) "Contents/Home/bin" else "bin" },
+    .{ .name = "kotlin", .about = "Kotlin compiler; needs java", .tool = &tools.kotlinc, .find = findKotlin, .bin = "bin" },
+    .{ .name = "bun", .about = "Bun", .tool = &tools.bun, .github = .{
+        .repository = "oven-sh/bun",
+        .tag_prefix = "bun-v",
+        .file = "bun-" ++ pick("windows", "darwin", "linux") ++ "-" ++ cpu("x64", "aarch64") ++ ".zip",
+    } },
+    .{ .name = "pnpm", .about = "pnpm; needs node to run scripts", .tool = &tools.pnpm, .github = .{
+        .repository = "pnpm/pnpm",
+        .tag_prefix = "v",
+        .file = "pnpm-" ++ pick("win32", "darwin", "linux") ++ "-" ++ cpu("x64", "arm64") ++ archive_ext,
+    } },
+    .{ .name = "uv", .about = "uv, for Python projects", .tool = &tools.uv, .github = .{
+        .repository = "astral-sh/uv",
+        .tag_prefix = "",
+        .file = "uv-" ++ cpu("x86_64", "aarch64") ++ "-" ++ pick("pc-windows-msvc", "apple-darwin", "unknown-linux-gnu") ++ archive_ext,
+    } },
+    .{ .name = "cmake", .about = "CMake and CTest", .tool = &tools.cmake, .github = .{
+        .repository = "Kitware/CMake",
+        .tag_prefix = "v",
+        .file = "cmake-{v}-" ++ (if (os == .macos) "macos-universal" else pick("windows", "", "linux") ++ "-" ++ (if (os == .windows) cpu("x86_64", "arm64") else cpu("x86_64", "aarch64"))) ++ archive_ext,
+    }, .bin = if (os == .macos) "CMake.app/Contents/bin" else "bin" },
 };
 
 pub fn names(ctx: *Context) ![]const u8 {
@@ -54,49 +85,143 @@ fn root(ctx: *Context, name: []const u8) ![]const u8 {
     return ctx.join(&.{ ctx.home, "toolchains", name });
 }
 
-/// Reads which toolchains are selected. Called once at startup.
-pub fn selected(ctx: *Context) ![]const Managed {
-    var list: std.ArrayList(Managed) = .empty;
-    if (!ctx.exists(try ctx.join(&.{ ctx.home, "toolchains" }))) return list.items;
-    for (sources) |s| {
+pub fn isKnown(name: []const u8) bool {
+    for (sources) |s| if (std.mem.eql(u8, s.name, name)) return true;
+    return false;
+}
+
+/// Reads what is installed. Called at startup and after an installation.
+pub fn load(ctx: *Context) Error!void {
+    var list: std.ArrayList(Installed) = .empty;
+    if (ctx.exists(try ctx.join(&.{ ctx.home, "toolchains" }))) for (sources) |s| {
         const dir = try root(ctx, s.name);
-        const version = try eco.versionFile(ctx, dir, "current") orelse continue;
-        const home = try ctx.join(&.{ dir, version });
-        if (!ctx.isDir(home)) continue;
+        var found: std.ArrayList(Managed) = .empty;
+        for (try eco.subdirs(ctx, dir)) |version| {
+            if (version[0] == '.' or versions.parse(version) == null) continue;
+            const home = try ctx.join(&.{ dir, version });
+            try found.append(ctx.arena, .{
+                .name = s.name,
+                .version = version,
+                .bin = if (s.bin.len == 0) home else try ctx.join(&.{ home, s.bin }),
+            });
+        }
+        if (found.items.len == 0) continue;
+        std.mem.sort(Managed, found.items, {}, newerFirst);
+        const chosen = try eco.versionFile(ctx, dir, "current") orelse "";
         try list.append(ctx.arena, .{
             .name = s.name,
-            .version = version,
-            .bin = if (s.bin.len == 0) home else try ctx.join(&.{ home, s.bin }),
+            .versions = found.items,
+            .default = for (found.items) |m| {
+                if (std.mem.eql(u8, m.version, chosen)) break m;
+            } else null,
         });
+    };
+    ctx.installed = list.items;
+    ctx.managed = try forDir(ctx, ctx.cwd, &.{});
+}
+
+fn newerFirst(_: void, a: Managed, b: Managed) bool {
+    return versions.parse(a.version).?.version.order(versions.parse(b.version).?.version) == .gt;
+}
+
+/// The installed toolchains to use in `dir`. For each one that a project asks
+/// for in some version, the first of these that fits: the chosen default, the
+/// system's own, then the newest installed one.
+pub fn forDir(ctx: *Context, dir: []const u8, projects: []const eco.Project) Error![]const Managed {
+    var list: std.ArrayList(Managed) = .empty;
+    for (ctx.installed) |entry| {
+        if (try choose(ctx, entry, try needFor(ctx, dir, projects, entry.name))) |m| try list.append(ctx.arena, m);
     }
     return list.items;
 }
 
-pub fn installedVersions(ctx: *Context, name: []const u8) ![]const []const u8 {
-    var list: std.ArrayList([]const u8) = .empty;
-    for (try eco.subdirs(ctx, try root(ctx, name))) |dir| if (dir[0] != '.') try list.append(ctx.arena, dir);
-    return list.items;
+/// What `projects` say about toolchain `name`.
+fn needFor(ctx: *Context, dir: []const u8, projects: []const eco.Project, name: []const u8) Error!eco.Need {
+    const failure = ctx.failure;
+    for (projects) |project| {
+        const needs = eco.needs(ctx, project) catch |err| {
+            // A broken manifest is reported by whoever needs its contents.
+            if (err != error.Reported) return err;
+            ctx.failure = failure;
+            continue;
+        };
+        for (needs) |need| {
+            if (need.tool.borrowed or need.requirement == null) continue;
+            if (std.mem.eql(u8, need.tool.toolchain orelse continue, name)) return need;
+        }
+    }
+    const spec = primary(name);
+    const pin = try eco.pinned(ctx, dir, name) orelse return .{ .tool = spec };
+    return .{ .tool = spec, .requirement = pin.requirement, .source = pin.source };
 }
 
-/// `request` is "name" or "name@version".
+fn primary(name: []const u8) *const tools.Spec {
+    for (sources) |s| if (std.mem.eql(u8, s.name, name)) return s.tool;
+    unreachable;
+}
+
+fn choose(ctx: *Context, entry: Installed, need: eco.Need) Error!?Managed {
+    // [tools] names a program outright, so versions no longer matter.
+    if (try ctx.config.tool(ctx.arena, need.tool.id) != null) return entry.default;
+    const system = try systemTool(ctx, need.tool);
+    const fallback = entry.default orelse if (system.found) null else entry.versions[0];
+    if (need.requirement == null) return fallback;
+    if (entry.default) |m| if (need.accepts(versions.parse(m.version).?.version) orelse return fallback) return m;
+    if (system.found) if (try versionOf(ctx, system)) |v| if (need.accepts(v) orelse return fallback) return null;
+    for (entry.versions) |m| if (need.accepts(versions.parse(m.version).?.version) orelse return fallback) return m;
+    return fallback;
+}
+
+/// Finds a tool as if GRYNZ had installed nothing.
+fn systemTool(ctx: *Context, spec: *const tools.Spec) !tools.Resolved {
+    const before = ctx.managed;
+    defer ctx.managed = before;
+    ctx.managed = &.{};
+    return tools.resolve(ctx, spec);
+}
+
+/// Asks a program for its version, once. It runs in a neutral directory, where
+/// nothing from the repository can influence it.
+pub fn versionOf(ctx: *Context, tool: tools.Resolved) Error!?versions.Version {
+    const key = try std.mem.join(ctx.arena, " ", tool.argv);
+    if (ctx.known_versions.get(key)) |v| return v;
+    std.Io.Dir.cwd().createDirPath(ctx.io, ctx.home) catch {};
+    const argv = try std.mem.concat(ctx.arena, []const u8, &.{ tool.argv, tool.spec.version_args });
+    const v = if (process.capture(ctx, argv, ctx.home)) |text| versions.find(text) else null;
+    try ctx.known_versions.put(ctx.arena, key, v);
+    return v;
+}
+
+/// `request` is "name" or "name@version". Makes that version the default.
 pub fn install(ctx: *Context, request: []const u8) Error!void {
     const at = std.mem.indexOfScalar(u8, request, '@');
     const name = request[0 .. at orelse request.len];
     const wanted: ?[]const u8 = if (at) |i| request[i + 1 ..] else null;
     if (wanted) |w| if (versions.parse(w) == null)
         return ctx.fail(Exit.usage, "'{s}' is not a version. Examples: {s}@1, {s}@1.2, {s}@1.2.3", .{ w, name, name, name });
-    if (std.mem.eql(u8, name, "rust")) return installRust(ctx, wanted);
+    const version = try installMatching(ctx, name, wanted) orelse return;
+    try select(ctx, try root(ctx, name), version);
+    ctx.out.print("{s} {s} is now the default\n", .{ name, version }) catch {};
+}
+
+/// Installs the newest version that meets `wanted`, a requirement in any syntax
+/// version.zig knows, without making it the default. Returns the version, or
+/// null for Rust, where rustup is in charge.
+pub fn installMatching(ctx: *Context, name: []const u8, wanted: ?[]const u8) Error!?[]const u8 {
+    if (std.mem.eql(u8, name, "rust")) {
+        try installRust(ctx, wanted);
+        return null;
+    }
     const source = for (sources) |s| {
         if (std.mem.eql(u8, s.name, name)) break s;
     } else return ctx.fail(Exit.usage, "GRYNZ cannot install '{s}'. Available:\n{s}", .{ name, try names(ctx) });
 
-    const download = try source.find(ctx, wanted);
+    const download = if (source.github) |g| try findGithub(ctx, source.name, g, wanted) else try source.find.?(ctx, wanted);
     const dir = try root(ctx, name);
     const target = try ctx.join(&.{ dir, download.version });
     if (ctx.isDir(target)) {
-        try select(ctx, dir, download.version);
-        ctx.out.print("{s} {s} is already installed and is now selected\n", .{ name, download.version }) catch {};
-        return;
+        ctx.out.print("{s} {s} is already installed\n", .{ name, download.version }) catch {};
+        return download.version;
     }
     if (download.sha256.len != 64) return ctx.fail(Exit.failure, "no usable checksum was published for {s}, so it was not installed", .{download.url});
 
@@ -118,9 +243,10 @@ pub fn install(ctx: *Context, request: []const u8) Error!void {
 
     ctx.note("checksum ok, unpacking", .{});
     unpack(ctx, archive, unpacked, download.kind) catch |err| return ctx.fail(Exit.failure, "cannot unpack {s}: {t}", .{ download.url, err });
-    // These archives hold one top-level directory; keep its contents.
+    // Most archives hold just one top-level directory; keep its contents.
     const inside = try eco.subdirs(ctx, unpacked);
-    const from = if (inside.len == 1) try ctx.join(&.{ unpacked, inside[0] }) else unpacked;
+    const alone = inside.len == 1 and (try eco.entries(ctx, unpacked, .file)).len == 0;
+    const from = if (alone) try ctx.join(&.{ unpacked, inside[0] }) else unpacked;
     // std's zip reader drops Unix permissions, so launchers lose their x bit.
     if (os != .windows and download.kind == .zip) {
         const bin = try ctx.join(&.{ from, source.bin });
@@ -130,8 +256,8 @@ pub fn install(ctx: *Context, request: []const u8) Error!void {
         }
     }
     cwd.rename(from, cwd, target, ctx.io) catch |err| return ctx.fail(Exit.failure, "cannot move the toolchain to {s}: {t}", .{ target, err });
-    try select(ctx, dir, download.version);
     ctx.out.print("installed {s} {s} in {s}\n", .{ name, download.version, target }) catch {};
+    return download.version;
 }
 
 /// Deletes downloads that were interrupted more than a day ago. Newer ones may
@@ -150,6 +276,12 @@ fn select(ctx: *Context, dir: []const u8, version: []const u8) Error!void {
     const path = try ctx.join(&.{ dir, "current" });
     std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = version }) catch |err|
         return ctx.fail(Exit.failure, "cannot write {s}: {t}", .{ path, err });
+}
+
+fn installedVersions(ctx: *Context, name: []const u8) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    for (try eco.subdirs(ctx, try root(ctx, name))) |dir| if (dir[0] != '.') try list.append(ctx.arena, dir);
+    return list.items;
 }
 
 /// `request` is "name" (all versions) or "name@version".
@@ -292,7 +424,7 @@ fn noMatch(ctx: *Context, name: []const u8, wanted: ?[]const u8) Error {
 }
 
 /// Picks one of three spellings for the current platform.
-fn pick(a: []const u8, b: []const u8, c: []const u8) []const u8 {
+inline fn pick(comptime a: []const u8, comptime b: []const u8, comptime c: []const u8) []const u8 {
     return switch (os) {
         .windows => a,
         .macos => b,
@@ -300,7 +432,7 @@ fn pick(a: []const u8, b: []const u8, c: []const u8) []const u8 {
     };
 }
 
-fn cpu(x64: []const u8, arm64: []const u8) []const u8 {
+inline fn cpu(comptime x64: []const u8, comptime arm64: []const u8) []const u8 {
     return if (arch == .aarch64) arm64 else x64;
 }
 
@@ -358,17 +490,20 @@ fn findGo(ctx: *Context, wanted: ?[]const u8) Error!Download {
     return found orelse noMatch(ctx, "Go", wanted);
 }
 
-/// The newest LTS release unless a version is given.
+/// The newest LTS release that fits, else the newest release that does.
 fn findNode(ctx: *Context, wanted: ?[]const u8) Error!Download {
     const index = try fetchJson(ctx, "https://nodejs.org/dist/index.json");
-    var best: Best = .{};
     var version: ?[]const u8 = null;
     if (index != .array) return noMatch(ctx, "Node.js", wanted);
-    for (index.array.items) |release| {
-        const text = string(release, &.{"version"});
-        const lts = toml.get(release, &.{"lts"}) orelse continue;
-        if (wanted == null and lts != .string) continue;
-        if (matches(wanted, text) and best.better(text)) version = text;
+    for ([_]bool{ true, false }) |only_lts| {
+        var best: Best = .{};
+        for (index.array.items) |release| {
+            const text = string(release, &.{"version"});
+            const lts = toml.get(release, &.{"lts"}) orelse continue;
+            if (only_lts and lts != .string) continue;
+            if (matches(wanted, text) and best.better(text)) version = text;
+        }
+        if (version != null) break;
     }
     const v = version orelse return noMatch(ctx, "Node.js", wanted);
     const file = try ctx.print("node-{s}-{s}-{s}.{s}", .{ v, pick("win", "darwin", "linux"), cpu("x64", "arm64"), pick("zip", "tar.gz", "tar.gz") });
@@ -407,9 +542,12 @@ fn digest(asset: Value) []const u8 {
     return if (std.mem.startsWith(u8, text, "sha256:")) text["sha256:".len..] else "";
 }
 
-/// Adoptium serves the newest build of a major version.
+/// Adoptium serves the newest build of a major version. For a range such as
+/// ">=17" this takes the major it names: old projects rarely run on every newer
+/// Java, whatever their manifest says.
 fn findJava(ctx: *Context, wanted: ?[]const u8) Error!Download {
-    const major = if (wanted) |w| versions.parse(w).?.version.major else major: {
+    const stated = std.mem.trimStart(u8, wanted orelse "", "<>=^~ ");
+    const major = if (versions.parse(stated)) |p| p.version.major else major: {
         const info = try fetchJson(ctx, "https://api.adoptium.net/v3/info/available_releases");
         const lts = toml.get(info, &.{"most_recent_lts"}) orelse return noMatch(ctx, "Java", wanted);
         break :major if (lts == .integer) @as(u32, @intCast(lts.integer)) else return noMatch(ctx, "Java", wanted);
@@ -447,6 +585,31 @@ fn findKotlin(ctx: *Context, wanted: ?[]const u8) Error!Download {
         }
     }
     return found orelse noMatch(ctx, "Kotlin", wanted);
+}
+
+fn findGithub(ctx: *Context, name: []const u8, source: Github, wanted: ?[]const u8) Error!Download {
+    const list = try fetchJson(ctx, try ctx.print("https://api.github.com/repos/{s}/releases?per_page=60", .{source.repository}));
+    var best: Best = .{};
+    var found: ?Download = null;
+    if (list != .array) return noMatch(ctx, name, wanted);
+    for (list.array.items) |release| {
+        const tag = string(release, &.{"tag_name"});
+        const assets = toml.get(release, &.{"assets"}) orelse continue;
+        if (assets != .array or !std.mem.startsWith(u8, tag, source.tag_prefix)) continue;
+        const version = tag[source.tag_prefix.len..];
+        if (std.mem.indexOfNone(u8, version, "0123456789.") != null or !matches(wanted, version)) continue;
+        const file = try std.mem.replaceOwned(u8, ctx.arena, source.file, "{v}", version);
+        for (assets.array.items) |asset| {
+            if (!std.mem.eql(u8, string(asset, &.{"name"}), file) or !best.better(version)) continue;
+            found = .{
+                .version = version,
+                .url = string(asset, &.{"browser_download_url"}),
+                .sha256 = digest(asset),
+                .kind = if (std.mem.endsWith(u8, file, ".zip")) .zip else .tar_gz,
+            };
+        }
+    }
+    return found orelse noMatch(ctx, name, wanted);
 }
 
 /// Rust is managed by rustup everywhere, and a second copy would only confuse

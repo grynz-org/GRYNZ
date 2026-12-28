@@ -6,6 +6,8 @@ const std = @import("std");
 const eco = @import("ecosystem.zig");
 const languages = @import("languages.zig");
 const process = @import("process.zig");
+const setup = @import("setup.zig");
+const toolchain = @import("toolchain.zig");
 const tools = @import("tools.zig");
 const versions = @import("version.zig");
 const workspace = @import("workspace.zig");
@@ -31,8 +33,11 @@ const Section = struct { title: []const u8, ecosystem: []const u8, rows: []Row }
 pub fn repository(ctx: *Context, w: workspace.Workspace, json: bool) Error!bool {
     var probes: std.ArrayList(Probe) = .empty;
     var sections: std.ArrayList(Section) = .empty;
+    const before = ctx.managed;
+    defer ctx.managed = before;
     for (w.nodes) |node| for (node.projects) |project| {
-        const needs = try project.ecosystem.needs(ctx, node.dir);
+        ctx.managed = try toolchain.forDir(ctx, node.dir, node.projects);
+        const needs = try eco.needs(ctx, project);
         const rows = try ctx.arena.alloc(Row, needs.len);
         for (needs, rows) |need, *row| row.* = .{ .need = need, .probe = try probeFor(ctx, &probes, need.tool) };
         try sections.append(ctx.arena, .{ .title = node.id, .ecosystem = project.ecosystem.name, .rows = rows });
@@ -74,8 +79,10 @@ pub fn allLanguages(ctx: *Context) Error!void {
 }
 
 fn probeFor(ctx: *Context, probes: *std.ArrayList(Probe), spec: *const tools.Spec) !usize {
-    for (probes.items, 0..) |p, i| if (p.tool.spec == spec) return i;
-    try probes.append(ctx.arena, .{ .tool = try tools.resolve(ctx, spec) });
+    // Projects may use different versions of the same tool.
+    const tool = try tools.resolve(ctx, spec);
+    for (probes.items, 0..) |p, i| if (p.tool.spec == spec and std.mem.eql(u8, p.tool.argv[0], tool.argv[0])) return i;
+    try probes.append(ctx.arena, .{ .tool = tool });
     return probes.items.len - 1;
 }
 
@@ -93,11 +100,9 @@ fn ask(ctx: *Context, probe: *Probe) void {
 
 fn judge(need: eco.Need, probe: Probe) Verdict {
     if (!probe.tool.found) return .missing;
-    const requirement = need.requirement orelse return .ok;
-    const v = probe.version orelse return .unknown;
-    if (need.fetches_itself) |range| if (versions.satisfies(range, v) orelse false) return .ok;
-    const satisfied = versions.satisfies(requirement, v) orelse return .unknown;
-    return if (satisfied) .ok else .wrong_version;
+    if (need.requirement == null) return .ok;
+    const accepted = need.accepts(probe.version orelse return .unknown) orelse return .unknown;
+    return if (accepted) .ok else .wrong_version;
 }
 
 fn print(ctx: *Context, row: Row, probe: Probe) void {
@@ -115,26 +120,25 @@ fn print(ctx: *Context, row: Row, probe: Probe) void {
 }
 
 fn advise(ctx: *Context, sections: []const Section) !void {
-    var told: std.ArrayList([]const u8) = .empty;
-    ctx.out.writeAll("\nTo fix:\n") catch {};
-    for (sections) |section| next: for (section.rows) |row| {
+    var install: std.ArrayList([]const u8) = .empty;
+    var by_hand: std.ArrayList([]const u8) = .empty;
+    for (sections) |section| for (section.rows) |row| {
         if (row.verdict != .missing and row.verdict != .wrong_version) continue;
-        const spec = row.need.tool;
-        const line = if (spec.toolchain) |name| line: {
-            const partial = versions.parse(std.mem.trimStart(u8, row.need.requirement orelse "", "<>=^~ v"));
-            // ">=18" is met by the newest release, which is the default choice.
-            const open = row.need.requirement == null or std.mem.startsWith(u8, row.need.requirement.?, ">");
-            if (open or partial == null) break :line try ctx.print("grynz toolchain install {s}", .{name});
-            const v = partial.?.version;
-            break :line switch (partial.?.parts) {
-                0, 1 => try ctx.print("grynz toolchain install {s}@{d}", .{ name, v.major }),
-                else => try ctx.print("grynz toolchain install {s}@{d}.{d}", .{ name, v.major, v.minor }),
-            };
-        } else tools.hint(spec);
-        for (told.items) |old| if (std.mem.eql(u8, old, line)) continue :next;
-        try told.append(ctx.arena, line);
-        ctx.out.print("  {s}\n", .{line}) catch {};
+        switch (setup.remedy(row.need, row.verdict == .missing)) {
+            .install => |want| try add(ctx, &install, if (want.requirement) |r| try ctx.print("{s} {s}", .{ want.name, r }) else want.name),
+            .by_hand => |text| try add(ctx, &by_hand, text),
+        }
     };
+    ctx.out.writeAll("\nTo fix:\n") catch {};
+    if (install.items.len > 0) ctx.out.print("  grynz setup   {s}\n", .{
+        ctx.style(.dim, try ctx.print("installs {s}", .{try std.mem.join(ctx.arena, ", ", install.items)})),
+    }) catch {};
+    for (by_hand.items) |line| ctx.out.print("  {s}\n", .{line}) catch {};
+}
+
+fn add(ctx: *Context, list: *std.ArrayList([]const u8), text: []const u8) !void {
+    for (list.items) |old| if (std.mem.eql(u8, old, text)) return;
+    try list.append(ctx.arena, text);
 }
 
 fn writeJson(ctx: *Context, sections: []const Section, probes: []const Probe, healthy: bool) !void {

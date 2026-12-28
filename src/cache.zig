@@ -91,7 +91,7 @@ pub fn prepare(ctx: *Context, w: workspace.Workspace, node: workspace.Node, acti
         field(&h, "");
         try toolIdentity(ctx, &h, step.tool, node.dir);
     }
-    for (node.projects) |project| for (try project.ecosystem.needs(ctx, node.dir)) |need| {
+    for (node.projects) |project| for (try eco.needs(ctx, project)) |need| {
         const tool = try tools.resolve(ctx, need.tool);
         field(&h, need.tool.id);
         try toolIdentity(ctx, &h, tool, node.dir);

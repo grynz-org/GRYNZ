@@ -5,6 +5,7 @@
 const std = @import("std");
 const tools = @import("tools.zig");
 const Context = @import("context.zig").Context;
+const Managed = @import("context.zig").Managed;
 
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
 
@@ -26,6 +27,8 @@ pub const Plan = struct {
     reason: []const u8 = "",
     /// Scratch directory removed once the plan finishes.
     scratch: ?[]const u8 = null,
+    /// Installed toolchains the project uses; null keeps the current ones.
+    managed: ?[]const Managed = null,
 
     pub fn one(arena: std.mem.Allocator, step: Step, reason: []const u8) !Plan {
         const steps = try arena.alloc(Step, 1);

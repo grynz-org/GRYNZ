@@ -18,6 +18,8 @@ pub const Spec = struct {
     version_args: []const []const u8 = &.{"--version"},
     /// Name accepted by `grynz toolchain install`, when there is one.
     toolchain: ?[]const u8 = null,
+    /// Comes with that toolchain but has a version number of its own, like npm.
+    borrowed: bool = false,
     hint: struct {
         windows: []const u8,
         macos: []const u8,
@@ -39,6 +41,7 @@ pub const cc: Spec = .{
     .name = "C compiler",
     .candidates = &.{ &.{"gcc"}, &.{"clang"}, &.{"cc"}, &.{ "zig", "cc" } },
     .toolchain = "zig",
+    .borrowed = true,
     .hint = .{ .windows = "winget install BrechtSanders.WinLibs.POSIX.UCRT", .macos = "xcode-select --install", .linux = "install gcc or clang with your package manager" },
 };
 pub const cxx: Spec = .{
@@ -46,6 +49,7 @@ pub const cxx: Spec = .{
     .name = "C++ compiler",
     .candidates = &.{ &.{"g++"}, &.{"clang++"}, &.{"c++"}, &.{ "zig", "c++" } },
     .toolchain = "zig",
+    .borrowed = true,
     .hint = .{ .windows = "winget install BrechtSanders.WinLibs.POSIX.UCRT", .macos = "xcode-select --install", .linux = "install g++ or clang with your package manager" },
 };
 pub const rustc: Spec = .{
@@ -114,11 +118,12 @@ pub const node: Spec = .{
     .toolchain = "node",
     .hint = .{ .windows = "winget install OpenJS.NodeJS.LTS", .macos = "brew install node", .linux = "see https://nodejs.org/en/download" },
 };
-pub const npm: Spec = .{ .id = "npm", .name = "npm", .candidates = &.{&.{"npm"}}, .toolchain = "node", .hint = node.hint };
+pub const npm: Spec = .{ .id = "npm", .name = "npm", .candidates = &.{&.{"npm"}}, .toolchain = "node", .borrowed = true, .hint = node.hint };
 pub const pnpm: Spec = .{
     .id = "pnpm",
     .name = "pnpm",
     .candidates = &.{ &.{"pnpm"}, &.{ "corepack", "pnpm" } },
+    .toolchain = "pnpm",
     .hint = .{ .windows = "npm install -g pnpm", .macos = "npm install -g pnpm", .linux = "npm install -g pnpm" },
 };
 pub const yarn: Spec = .{
@@ -131,6 +136,7 @@ pub const bun: Spec = .{
     .id = "bun",
     .name = "Bun",
     .candidates = &.{&.{"bun"}},
+    .toolchain = "bun",
     .hint = .{ .windows = "winget install Oven-sh.Bun", .macos = "brew install oven-sh/bun/bun", .linux = "see https://bun.sh" },
 };
 pub const typescript: Spec = .{
@@ -138,6 +144,7 @@ pub const typescript: Spec = .{
     .name = "TypeScript runtime",
     .candidates = &.{ &.{"tsx"}, &.{"bun"}, &.{ "deno", "run", "-A" } },
     .toolchain = "node",
+    .borrowed = true,
     .hint = .{ .windows = "install Node.js 22.18 or newer, which runs TypeScript directly", .macos = "install Node.js 22.18 or newer, which runs TypeScript directly", .linux = "install Node.js 22.18 or newer, which runs TypeScript directly" },
 };
 pub const tsc: Spec = .{
@@ -177,6 +184,7 @@ pub const uv: Spec = .{
     .id = "uv",
     .name = "uv",
     .candidates = &.{&.{"uv"}},
+    .toolchain = "uv",
     .hint = .{ .windows = "winget install astral-sh.uv", .macos = "brew install uv", .linux = "see https://docs.astral.sh/uv" },
 };
 pub const poetry: Spec = .{
@@ -189,9 +197,10 @@ pub const cmake: Spec = .{
     .id = "cmake",
     .name = "CMake",
     .candidates = &.{&.{"cmake"}},
+    .toolchain = "cmake",
     .hint = .{ .windows = "winget install Kitware.CMake", .macos = "brew install cmake", .linux = "install cmake with your package manager" },
 };
-pub const ctest: Spec = .{ .id = "ctest", .name = "CTest", .candidates = &.{&.{"ctest"}}, .hint = cmake.hint };
+pub const ctest: Spec = .{ .id = "ctest", .name = "CTest", .candidates = &.{&.{"ctest"}}, .toolchain = "cmake", .hint = cmake.hint };
 pub const maven: Spec = .{
     .id = "mvn",
     .name = "Maven",

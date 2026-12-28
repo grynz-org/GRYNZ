@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Config = @import("config.zig").Config;
+const Version = @import("version.zig").Version;
 
 pub const Exit = struct {
     pub const failure: u8 = 1;
@@ -21,8 +22,17 @@ pub const Failure = struct {
     inapplicable: bool = false,
 };
 
-/// A toolchain GRYNZ installed and selected.
+/// One version of a toolchain that GRYNZ installed.
 pub const Managed = struct { name: []const u8, version: []const u8, bin: []const u8 };
+
+pub const Installed = struct {
+    name: []const u8,
+    /// Newest first.
+    versions: []const Managed,
+    /// Chosen with `grynz toolchain install`. Null when versions were only
+    /// installed for the projects that ask for them.
+    default: ?Managed = null,
+};
 
 pub const Context = struct {
     /// Lives as long as the process. Safe to use from several threads.
@@ -37,8 +47,12 @@ pub const Context = struct {
     err: *std.Io.Writer,
     color: bool = false,
     config: Config = .{},
-    /// Searched before PATH.
+    installed: []const Installed = &.{},
+    /// The installed toolchains in use right now, searched before PATH. Which
+    /// ones depends on the project, see toolchain.forDir.
     managed: []const Managed = &.{},
+    /// Versions already asked for, by program path.
+    known_versions: std.array_hash_map.String(?Version) = .empty,
     failure: ?Failure = null,
 
     pub fn fail(ctx: *Context, code: u8, comptime format: []const u8, args: anytype) Error {

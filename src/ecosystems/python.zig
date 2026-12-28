@@ -140,7 +140,7 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
     var python: eco.Need = .{ .tool = &tools.python };
     if (toml.string(doc, &.{ "project", "requires-python" })) |v| {
         python = .{ .tool = &tools.python, .requirement = v, .source = "pyproject.toml" };
-    } else if (try eco.versionFile(ctx, dir, ".python-version")) |v| {
+    } else if (try eco.versionAbove(ctx, dir, ".python-version")) |v| {
         python = .{ .tool = &tools.python, .requirement = v, .source = ".python-version" };
     }
     switch (try managerFor(ctx, dir, doc)) {

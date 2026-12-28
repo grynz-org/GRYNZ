@@ -66,6 +66,7 @@ pub fn check(ctx: *Context, plan: Plan) Error!void {
 /// Runs each step in order and stops at the first one that fails.
 pub fn run(ctx: *Context, plan: Plan) Error!Status {
     try check(ctx, plan);
+    if (plan.managed) |list| ctx.managed = list;
     defer if (plan.scratch) |dir| std.Io.Dir.cwd().deleteTree(ctx.io, dir) catch {};
     if (plan.scratch) |dir| {
         std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|
@@ -127,6 +128,7 @@ fn spawnLogged(ctx: *Context, step: Step, log: std.Io.File, extra_env: []const @
 /// Like `run`, but sends both output streams to `log` and closes stdin, because
 /// several plans may be running at once.
 pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
+    if (plan.managed) |list| ctx.managed = list;
     defer if (plan.scratch) |dir| std.Io.Dir.cwd().deleteTree(ctx.io, dir) catch {};
     if (plan.scratch) |dir| {
         std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|

@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
         .color = wantsColor(io, init.environ_map),
     };
 
-    ctx.managed = try toolchain.selected(&ctx);
+    try toolchain.load(&ctx);
     process.interrupts.install();
     process.job.install();
     const status = app.main(&ctx, argv.items) catch |e| status: {

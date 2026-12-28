@@ -10,6 +10,7 @@ const eco = @import("ecosystem.zig");
 const languages = @import("languages.zig");
 const plans = @import("plan.zig");
 const process = @import("process.zig");
+const setup = @import("setup.zig");
 const toolchain = @import("toolchain.zig");
 const watch = @import("watch.zig");
 const workspace = @import("workspace.zig");
@@ -35,6 +36,7 @@ pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
             return switch (options.command) {
                 .info => info(ctx, options),
                 .doctor => diagnose(ctx, options),
+                .setup => prepare(ctx, options),
                 .graph => graph(ctx, options),
                 else => work(ctx, options),
             };
@@ -83,6 +85,7 @@ const Job = struct {
             return choice.plan;
         };
         if (o.bin != null or o.as != null) return ctx.fail(Exit.usage, "--bin and --as only apply to projects", .{});
+        ctx.managed = try toolchain.forDir(ctx, job.dir, try eco.locate(ctx, job.dir));
         const request: languages.Request = .{ .file = file, .out = o.out, .args = o.args, .entry = o.entry, .release = o.release };
         return switch (o.command) {
             .build => languages.build(ctx, request),
@@ -127,11 +130,7 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
         .only = options.targets,
         .keep_going = options.keep_going,
         .use_cache = !options.no_cache,
-        .jobs = if (options.jobs) |text| jobs: {
-            const n = std.fmt.parseInt(usize, text, 10) catch 0;
-            if (n == 0) return ctx.fail(Exit.usage, "--jobs needs a number of at least 1, not '{s}'", .{text});
-            break :jobs n;
-        } else null,
+        .jobs = try jobCount(ctx, options),
     };
     const tasks = try workspace.schedule(ctx, w, run);
     if (tasks.len == 0) return ctx.fail(Exit.usage, "no project here can '{t}'", .{options.command});
@@ -148,6 +147,22 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
     }
     for (tasks) |task| try process.check(ctx, task.plan);
     return workspace.runAll(ctx, w, tasks, run);
+}
+
+fn prepare(ctx: *Context, options: cli.Options) Error!Status {
+    return setup.run(ctx, try workspace.discover(ctx), .{
+        .action = .deps,
+        .only = options.targets,
+        .keep_going = options.keep_going,
+        .jobs = try jobCount(ctx, options),
+    }, options.dry_run);
+}
+
+fn jobCount(ctx: *Context, options: cli.Options) Error!?usize {
+    const text = options.jobs orelse return null;
+    const n = std.fmt.parseInt(usize, text, 10) catch 0;
+    if (n == 0) return ctx.fail(Exit.usage, "--jobs needs a number of at least 1, not '{s}'", .{text});
+    return n;
 }
 
 fn writeTasks(ctx: *Context, w: workspace.Workspace, tasks: []const workspace.Task) !void {
@@ -324,14 +339,15 @@ fn toolchains(ctx: *Context, options: cli.Options) Error!Status {
     const action = options.target() orelse "list";
     const rest = options.targets[@min(1, options.targets.len)..];
     if (std.mem.eql(u8, action, "list")) {
-        for (ctx.managed) |m| {
-            write(ctx, "{s}", .{ctx.style(.bold, m.name)});
-            for (try toolchain.installedVersions(ctx, m.name)) |v| {
-                write(ctx, " {s}", .{if (std.mem.eql(u8, v, m.version)) ctx.style(.green, try ctx.print("{s}*", .{v})) else v});
+        for (ctx.installed) |entry| {
+            write(ctx, "{s}", .{ctx.style(.bold, entry.name)});
+            for (entry.versions) |m| {
+                const is_default = entry.default != null and std.mem.eql(u8, entry.default.?.version, m.version);
+                write(ctx, " {s}", .{if (is_default) ctx.style(.green, try ctx.print("{s}*", .{m.version})) else m.version});
             }
             write(ctx, "\n", .{});
         }
-        if (ctx.managed.len == 0) write(ctx, "GRYNZ has not installed any toolchains.\n", .{});
+        write(ctx, "{s}\n", .{if (ctx.installed.len == 0) "GRYNZ has not installed any toolchains." else "* is the default; projects that ask for another installed version get that one."});
         write(ctx, "\nAvailable to 'grynz toolchain install <name>[@version]':\n{s}", .{try toolchain.names(ctx)});
         return .ok;
     }

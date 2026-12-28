@@ -48,6 +48,7 @@ pub fn loop(ctx: *Context, dir: []const u8, caller: anytype) Error!process.Statu
         defer if (plan) |p| cleanup(ctx, p);
         if (plan) |p| {
             try process.check(ctx, p);
+            if (p.managed) |list| ctx.managed = list;
             if (p.scratch) |s| std.Io.Dir.cwd().createDirPath(ctx.io, s) catch |err|
                 return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ s, err });
             running = try process.Tree.spawn(ctx, p.steps[0]);

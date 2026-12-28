@@ -93,7 +93,7 @@ test "doctor compares versions" {
     try s.write("package.json", "{\"engines\":{\"node\":\">=1.2 <2\"}}");
     try s.expect(&.{"doctor"}, 0, "Everything these projects need is installed");
     try s.write("package.json", "{\"engines\":{\"node\":\"^20\"}}");
-    try s.expect(&.{"doctor"}, 1, "grynz toolchain install node@20");
+    try s.expect(&.{"doctor"}, 1, "installs node ^20");
     try s.expect(&.{ "doctor", "--json" }, 1, "\"verdict\": \"wrong_version\"");
 }
 

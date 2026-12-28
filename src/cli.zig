@@ -6,7 +6,7 @@ const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 
-pub const Command = enum { info, build, run, @"test", deps, doctor, graph, toolchain, cache, completions, help, version };
+pub const Command = enum { info, setup, build, run, @"test", deps, doctor, graph, toolchain, cache, completions, help, version };
 
 pub const Options = struct {
     command: Command = .info,
@@ -37,6 +37,8 @@ pub const Options = struct {
 
 const work = [_]Command{ .build, .run, .@"test", .deps };
 const many = [_]Command{ .build, .@"test", .deps };
+const many_or_setup = many ++ [_]Command{.setup};
+const work_or_setup = work ++ [_]Command{.setup};
 
 pub const Flag = struct {
     long: []const u8,
@@ -48,16 +50,16 @@ pub const Flag = struct {
 
 pub const flags = [_]Flag{
     .{ .long = "--all", .short = "-a", .field = "all", .commands = &many, .help = "every project in the repository, in dependency order" },
-    .{ .long = "--jobs", .short = "-j", .field = "jobs", .commands = &many, .help = "projects to run at once with --all" },
-    .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many, .help = "with --all, continue after a failure" },
+    .{ .long = "--jobs", .short = "-j", .field = "jobs", .commands = &many_or_setup, .help = "projects to run at once with --all" },
+    .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many_or_setup, .help = "with --all, continue after a failure" },
     .{ .long = "--no-cache", .field = "no_cache", .commands = &many, .help = "with --all, neither read nor write the cache" },
     .{ .long = "--release", .short = "-r", .field = "release", .commands = &.{ .build, .run, .@"test" }, .help = "build with optimizations" },
     .{ .long = "--bin", .short = "-b", .field = "bin", .commands = &.{ .build, .run }, .help = "which program or script to use" },
     .{ .long = "--as", .field = "as", .help = "which ecosystem, when a directory has several" },
     .{ .long = "--out", .short = "-o", .field = "out", .commands = &.{ .build, .run }, .help = "output directory for a single file" },
     .{ .long = "--entry", .field = "entry", .commands = &.{.run}, .help = "Erlang function to call (default: main)" },
-    .{ .long = "--profile", .short = "-p", .field = "profile", .help = "apply [profile.<name>] from grynz.toml" },
-    .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .help = "show the commands without running them" },
+    .{ .long = "--profile", .short = "-p", .field = "profile", .commands = &work_or_setup, .help = "apply [profile.<name>] from grynz.toml" },
+    .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .commands = &work_or_setup, .help = "show the commands without running them" },
     .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
     .{ .long = "--languages", .field = "languages", .commands = &.{.doctor}, .help = "check every supported language" },
     .{ .long = "--quiet", .short = "-q", .field = "quiet", .help = "do not print the command being run" },
@@ -107,6 +109,8 @@ pub fn parse(ctx: *Context, argv: []const []const u8) Error!Options {
         }
     }
     options.targets = targets.items;
+    // Setting up always looks at the whole repository, or the named parts.
+    if (options.command == .setup) options.all = true;
     if (options.watch and (options.all or options.json or options.dry_run))
         return ctx.fail(Exit.usage, "watch cannot be combined with --all, --json or --dry-run", .{});
     if (!options.all) for ([_]struct { bool, []const u8 }{
@@ -145,6 +149,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 }
 
 pub const command_help = [_]struct { []const u8, []const u8, []const u8 }{
+    .{ "setup", "[dir...]", "install the toolchains and dependencies a repository needs" },
     .{ "build", "[file|dir]", "compile a source file, or build the project" },
     .{ "run", "[file|dir] [args]", "run a source file or the project" },
     .{ "test", "[dir]", "run the project's tests" },

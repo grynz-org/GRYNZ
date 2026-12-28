@@ -137,7 +137,7 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
     var node: eco.Need = .{ .tool = &tools.node };
     if (toml.string(doc, &.{ "engines", "node" })) |v| node = .{ .tool = &tools.node, .requirement = v, .source = "package.json engines" };
     for ([_][]const u8{ ".nvmrc", ".node-version" }) |name| {
-        if (try eco.versionFile(ctx, dir, name)) |v| node = .{ .tool = &tools.node, .requirement = v, .source = name };
+        if (try eco.versionAbove(ctx, dir, name)) |v| node = .{ .tool = &tools.node, .requirement = release(v), .source = name };
     }
     try list.append(ctx.arena, node);
     const pm = try packageManager(ctx, dir);
@@ -148,6 +148,18 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
     }
     try list.append(ctx.arena, manager);
     return list.items;
+}
+
+/// Version files may name a release line instead of a number.
+fn release(text: []const u8) ?[]const u8 {
+    const lines = [_][2][]const u8{
+        .{ "argon", "4" },    .{ "boron", "6" },     .{ "carbon", "8" }, .{ "dubnium", "10" }, .{ "erbium", "12" },  .{ "fermium", "14" },
+        .{ "gallium", "16" }, .{ "hydrogen", "18" }, .{ "iron", "20" },  .{ "jod", "22" },     .{ "krypton", "24" }, .{ "lithium", "26" },
+    };
+    const name = if (std.mem.startsWith(u8, text, "lts/")) text[4..] else text;
+    for (lines) |line| if (std.ascii.eqlIgnoreCase(name, line[0])) return line[1];
+    // "lts/*", "node" and "stable" accept whatever is current.
+    return if (std.mem.indexOfAny(u8, name, "0123456789") != null) name else null;
 }
 
 fn projectName(ctx: *Context, dir: []const u8) Error!?[]const u8 {

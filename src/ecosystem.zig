@@ -9,6 +9,8 @@ const plans = @import("plan.zig");
 const tools = @import("tools.zig");
 const toml = @import("toml.zig");
 const config = @import("config.zig");
+const toolchain = @import("toolchain.zig");
+const versions = @import("version.zig");
 const Plan = plans.Plan;
 const Step = plans.Step;
 
@@ -31,7 +33,97 @@ pub const Need = struct {
     source: []const u8 = "",
     /// Installed versions in this range download the required one themselves.
     fetches_itself: ?[]const u8 = null,
+
+    /// Null when the requirement is written in a way GRYNZ does not understand.
+    pub fn accepts(need: Need, v: versions.Version) ?bool {
+        const requirement = need.requirement orelse return true;
+        if (need.fetches_itself) |range| if (versions.satisfies(range, v) orelse false) return true;
+        return versions.satisfies(requirement, v);
+    }
 };
+
+/// What a project needs, including versions pinned outside its manifest.
+pub fn needs(ctx: *Context, project: Project) Error![]const Need {
+    const list = try ctx.arena.dupe(Need, try project.ecosystem.needs(ctx, project.dir));
+    for (list) |*need| {
+        const name = need.tool.toolchain orelse continue;
+        if (need.tool.borrowed) continue;
+        const pin = try pinned(ctx, project.dir, name) orelse continue;
+        // grynz.toml has the last word; the other files only fill gaps.
+        if (need.requirement != null and !pin.final) continue;
+        need.* = .{ .tool = need.tool, .requirement = pin.requirement, .source = pin.source };
+    }
+    return list;
+}
+
+pub const Pin = struct { requirement: []const u8, source: []const u8, final: bool = false };
+
+/// A toolchain version set in grynz.toml, .tool-versions or mise.toml.
+pub fn pinned(ctx: *Context, dir: []const u8, name: []const u8) Error!?Pin {
+    if (toml.string(ctx.config.raw, &.{ "toolchains", name })) |v| return .{ .requirement = v, .source = "grynz.toml", .final = true };
+    if (try fileAbove(ctx, dir, ".tool-versions")) |text| {
+        var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (lines.next()) |line| {
+            var words = std.mem.tokenizeAny(u8, line, " \t");
+            if (!isNamed(words.next() orelse continue, name)) continue;
+            if (plainVersion(words.next() orelse continue)) |v| return .{ .requirement = v, .source = ".tool-versions" };
+        }
+    }
+    for ([_][]const u8{ "mise.toml", ".mise.toml" }) |file| {
+        const text = try fileAbove(ctx, dir, file) orelse continue;
+        var diagnostic: toml.Diagnostic = .{};
+        const doc = toml.parse(ctx.arena, text, &diagnostic) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidToml => continue,
+        };
+        const table = toml.get(doc, &.{"tools"}) orelse continue;
+        if (table != .object) continue;
+        for (table.object.keys(), table.object.values()) |key, value| {
+            if (!isNamed(key, name)) continue;
+            const v = if (value == .string) value.string else toml.string(value, &.{"version"}) orelse continue;
+            if (plainVersion(v)) |plain| return .{ .requirement = plain, .source = file };
+        }
+    }
+    return null;
+}
+
+fn isNamed(word: []const u8, name: []const u8) bool {
+    if (std.mem.eql(u8, word, name)) return true;
+    return (std.mem.eql(u8, name, "node") and std.mem.eql(u8, word, "nodejs")) or
+        (std.mem.eql(u8, name, "go") and std.mem.eql(u8, word, "golang"));
+}
+
+/// "temurin-21.0.1+12" becomes "21.0.1"; "latest" and paths become null.
+fn plainVersion(text: []const u8) ?[]const u8 {
+    if (std.mem.indexOfAny(u8, text, ":/\\") != null) return null;
+    const start = std.mem.indexOfAny(u8, text, "0123456789") orelse return null;
+    const end = std.mem.indexOfNonePos(u8, text, start, "0123456789.") orelse text.len;
+    return std.mem.trimEnd(u8, text[start..end], ".");
+}
+
+/// The closest file called `name` in `dir` or above it, inside the repository.
+pub fn fileAbove(ctx: *Context, start: []const u8, name: []const u8) !?[]const u8 {
+    var dir = start;
+    while (true) {
+        if (try ctx.readIn(dir, name)) |text| return text;
+        if (try ctx.existsIn(dir, ".git")) return null;
+        dir = std.fs.path.dirname(dir) orelse return null;
+    }
+}
+
+/// Like `versionFile`, but a file at the top of the repository counts too.
+pub fn versionAbove(ctx: *Context, dir: []const u8, name: []const u8) !?[]const u8 {
+    return firstLine(try fileAbove(ctx, dir, name) orelse return null);
+}
+
+fn firstLine(text: []const u8) ?[]const u8 {
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t");
+        if (trimmed.len > 0 and trimmed[0] != '#') return trimmed;
+    }
+    return null;
+}
 
 /// Collects references from one project to others in the same repository.
 pub const Links = struct {
@@ -154,13 +246,19 @@ pub const Choice = struct { project: ?Project, plan: Plan };
 /// and more than one could do it, this refuses rather than guesses.
 pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u8) Error!Choice {
     const verb = @tagName(request.action);
+    // Plans are made with the versions this project asks for.
+    const before = ctx.managed;
+    defer ctx.managed = before;
     if (as == null) if (ctx.config.root) |root| {
         const words = try commandWords(ctx, try ctx.config.list(ctx.arena, &.{ "commands", verb }));
         const inside = std.mem.startsWith(u8, start, root);
         const nearest = if (words.len > 0 and inside) try locate(ctx, start) else &.{};
         // A nested project keeps its own commands.
         if (words.len > 0 and inside and (nearest.len == 0 or std.mem.eql(u8, nearest[0].dir, root))) {
-            return .{ .project = if (nearest.len == 1) nearest[0] else null, .plan = try custom(ctx, root, words, request.args) };
+            ctx.managed = try toolchain.forDir(ctx, root, nearest);
+            var plan = try custom(ctx, root, words, request.args);
+            plan.managed = ctx.managed;
+            return .{ .project = if (nearest.len == 1) nearest[0] else null, .plan = plan };
         }
     };
 
@@ -172,13 +270,16 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
         } else return ctx.fail(Exit.usage, "{s} is not a '{s}' project. Known ecosystems: {s}", .{ found[0].dir, id, try knownIds(ctx) });
     }
 
+    ctx.managed = try toolchain.forDir(ctx, found[0].dir, found);
     var usable: std.ArrayList(Choice) = .empty;
     var explanations: std.ArrayList([]const u8) = .empty;
     var inapplicable = true;
     for (found) |project| {
         var r = request;
         r.dir = project.dir;
-        if (project.ecosystem.plan(ctx, r)) |plan| {
+        if (project.ecosystem.plan(ctx, r)) |made| {
+            var plan = made;
+            plan.managed = ctx.managed;
             try usable.append(ctx.arena, .{ .project = project, .plan = plan });
         } else |err| {
             if (err != error.Reported) return err;
@@ -285,9 +386,7 @@ pub fn contains(text: ?[]const u8, needle: []const u8) bool {
 
 /// The first line of a small version file such as .nvmrc.
 pub fn versionFile(ctx: *Context, dir: []const u8, name: []const u8) !?[]const u8 {
-    const text = try ctx.readIn(dir, name) orelse return null;
-    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
-    return std.mem.trim(u8, lines.next() orelse return null, " \t");
+    return firstLine(try ctx.readIn(dir, name) orelse return null);
 }
 
 /// Reads a manifest that must be valid.

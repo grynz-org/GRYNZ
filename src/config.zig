@@ -4,6 +4,9 @@
 //!     python = "C:/Python313/python.exe"
 //!     cc = ["zig", "cc"]
 //!
+//!     [toolchains]                # which version, over what manifests say
+//!     node = "22"
+//!
 //!     [env]                       # set for every command
 //!     RUST_BACKTRACE = "1"
 //!
@@ -88,6 +91,7 @@ pub fn load(ctx: *Context, profile: ?[]const u8) Error!void {
 const Kind = enum { tables, text, words };
 const sections = [_]struct { name: []const u8, kind: Kind }{
     .{ .name = "tools", .kind = .words },
+    .{ .name = "toolchains", .kind = .text },
     .{ .name = "env", .kind = .text },
     .{ .name = "flags", .kind = .words },
     .{ .name = "commands", .kind = .words },
@@ -137,6 +141,8 @@ fn validate(ctx: *Context, path: []const u8, table: []const u8, kind: Kind, valu
             .words => isWords(item),
             .tables => item == .object,
         };
+        if (std.mem.eql(u8, table, "toolchains") and !@import("toolchain.zig").isKnown(key))
+            return ctx.fail(Exit.usage, "{s}: [toolchains] has an unknown name '{s}'. Known:\n{s}", .{ path, key, try @import("toolchain.zig").names(ctx) });
         if (std.mem.eql(u8, table, "workspace") and !oneOf(&workspace_keys, key))
             return ctx.fail(Exit.usage, "{s}: [workspace] has an unknown key '{s}'", .{ path, key });
         if (std.mem.eql(u8, table, "watch") and !std.mem.eql(u8, key, "ignore"))
