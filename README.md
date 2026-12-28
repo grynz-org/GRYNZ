@@ -8,7 +8,7 @@ GRYNZ is a native command-line tool for people who work in several languages. It
 grynz run hello.py          # one file
 grynz test                  # the project you are in: cargo, go, npm, uv, ...
 grynz build --all           # every project in the repository, dependencies first
-grynz toolchain install go  # a toolchain you are missing
+grynz setup                 # install the toolchains and dependencies a repository needs
 ```
 
 It does not replace Cargo, npm or Gradle. It works out which of them applies, runs it, and gives you back its output and exit status. `--dry-run` always shows the exact commands.
@@ -22,6 +22,7 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 | Command | What it does |
 | --- | --- |
 | `grynz` | Show what this project is and what each command would run |
+| `grynz setup [dir...]` | Install the toolchains and dependencies a repository needs |
 | `grynz build [file\|dir]` | Compile a source file, or build the project |
 | `grynz run [file\|dir] [args]` | Run a source file or the project |
 | `grynz test [dir]` | Run the project's tests |
@@ -74,11 +75,11 @@ GRYNZ looks for a manifest in the current directory, then in the ones above it.
 | `mix.exs` | Mix |
 | `rebar.config` | Rebar3 |
 
-When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Not every command exists everywhere: CMake, for example, does not record which program to run.
+When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Where both are needed, as with the dependencies of a Rust and Node.js project, it does both. Not every command exists everywhere: CMake, for example, does not record which program to run.
 
 ## Repositories with several projects
 
-`grynz build --all`, `test --all` and `deps --all` find every project, read the local dependencies in their manifests, and work through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Name directories to run only those and what they need: `grynz build --all apps/web`.
+`grynz build --all`, `test --all` and `deps --all` find every project, read the local dependencies in their manifests, and work through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Directories such as `node_modules`, `vendor`, `fixtures` and `templates` are not searched. Name directories to run only those and what they need: `grynz build --all apps/web`.
 
 ### Build cache
 
@@ -93,17 +94,29 @@ After that, `build --all` restores the outputs when nothing relevant changed. So
 
 ## Toolchains
 
+After cloning a repository, one command prepares it:
+
+```sh
+grynz setup              # add --dry-run to see what it would do
+```
+
+It compares what the projects ask for with what you have, installs what is missing or too old, and then installs the projects' dependencies. Tools it cannot install are listed with the command that does. Installing dependencies can run code from the repository and its packages, as `npm install` does, so only set up repositories you trust.
+
+**Each project gets the version it asks for.** If one needs Node.js 20 and another 22, both work side by side, also with `--all`. GRYNZ reads the manifests, `.nvmrc`, `.node-version`, `.python-version`, `.tool-versions` and `mise.toml`. Your system's own version is used whenever it fits.
+
+You can also manage toolchains yourself:
+
 ```sh
 grynz doctor                        # what is missing or too old
-grynz toolchain install node@22     # the newest 22.x
+grynz toolchain install node@22     # the newest 22.x, and make it the default
 grynz toolchain list
 ```
 
-Zig, Go, Node.js, Python, Java and Kotlin come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published SHA-256 before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. The Linux builds of Python and Node.js need glibc.
+Zig, Go, Node.js, Python, Java, Kotlin, Bun, pnpm, uv and CMake come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published SHA-256 before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. The Linux builds of Python and Node.js need glibc.
 
 Rust is the exception: `grynz toolchain install rust` uses `rustup`, installing it first if necessary, in its usual place in your home directory.
 
-C and C++ compilers, Erlang and Elixir have to be installed another way. `zig` can stand in as a C compiler, see `cc` below.
+Without a C or C++ compiler, GRYNZ compiles single files with `zig cc`. Erlang, Elixir, Gradle, Maven, Poetry and Yarn have to be installed another way.
 
 ## Configuration
 
@@ -113,6 +126,9 @@ GRYNZ needs no configuration. To change something, add a `grynz.toml` at the top
 [tools]                       # which program fills a role
 python = "/opt/python3.13/bin/python3"
 cc = ["zig", "cc"]
+
+[toolchains]                  # which version, over what manifests say
+node = "22"
 
 [env]                         # set for every command
 RUST_BACKTRACE = "1"
@@ -159,7 +175,7 @@ zig build test-cli    # runs the real program against temporary projects
 
 ## Not there yet
 
-These are plans, not features: sharing the build cache between machines, installing C/C++ compilers, Erlang and Elixir, and explaining an unfamiliar repository in more depth than `grynz` and `grynz graph` do today.
+These are plans, not features: sharing the build cache between machines, installing Erlang and Elixir, and explaining an unfamiliar repository in more depth than `grynz` and `grynz graph` do today.
 
 ## Repository map
 
@@ -171,6 +187,7 @@ src/
   plan.zig, process.zig        what to run, and running it
   workspace.zig, cache.zig     --all and the build cache
   toolchain.zig, doctor.zig    installing and checking tools
+  setup.zig                    preparing a cloned repository
 test/                          command-line tests, with a fake compiler
 docs/                          the website, a separate repository (submodule)
 ```
