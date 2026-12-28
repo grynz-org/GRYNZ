@@ -44,8 +44,8 @@ const Strings = struct {
 };
 
 fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
-    var it: Strings = .{ .text = try ctx.readIn(dir, "mix.exs") orelse "", .marker = "elixir:" };
-    return ctx.arena.dupe(eco.Need, &.{.{ .tool = &tools.elixir, .requirement = it.next(), .source = "mix.exs" }});
+    const text = try ctx.readIn(dir, "mix.exs") orelse "";
+    return ctx.arena.dupe(eco.Need, &.{.{ .tool = &tools.elixir, .requirement = elixirVersion(text), .source = "mix.exs" }});
 }
 
 fn links(l: *eco.Links) Error!void {
@@ -55,4 +55,31 @@ fn links(l: *eco.Links) Error!void {
 
 fn ownsNested(ctx: *Context, dir: []const u8) Error!bool {
     return eco.contains(try ctx.readIn(dir, "mix.exs"), "apps_path:");
+}
+
+/// Understands `elixir: "~> 1.15"` and `elixir: @elixir_requirement`.
+fn elixirVersion(text: []const u8) ?[]const u8 {
+    const marker = "elixir:";
+    const i = (std.mem.indexOf(u8, text, marker) orelse return null) + marker.len;
+    const rest = std.mem.trimStart(u8, text[i..], " ");
+    if (quoted(rest)) |v| return v;
+    if (!std.mem.startsWith(u8, rest, "@")) return null;
+    const name = rest[0 .. std.mem.indexOfAny(u8, rest, " ,\r\n") orelse rest.len];
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, text, at, name)) |found| {
+        at = found + name.len;
+        if (quoted(std.mem.trimStart(u8, text[at..], " "))) |v| return v;
+    }
+    return null;
+}
+
+fn quoted(text: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, text, "\"")) return null;
+    return text[1 .. std.mem.indexOfScalarPos(u8, text, 1, '"') orelse return null];
+}
+
+test elixirVersion {
+    try std.testing.expectEqualStrings("~> 1.15", elixirVersion("elixir: \"~> 1.15\",").?);
+    try std.testing.expectEqualStrings("~> 1.18", elixirVersion("@elixir_req \"~> 1.18\"\n elixir: @elixir_req,\n maintainers: [\"A\"]").?);
+    try std.testing.expectEqual(null, elixirVersion("elixir: version(),\n maintainers: [\"A\"]"));
 }

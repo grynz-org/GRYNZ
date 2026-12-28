@@ -23,8 +23,8 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .@"test" => &.{"test"},
         .deps => return ctx.inapplicable("Gradle downloads dependencies when it builds", .{}),
         .run => task: {
-            if (try anyScript(ctx, r.dir, "org.springframework.boot")) break :task &.{"bootRun"};
-            if (try anyScript(ctx, r.dir, "application")) break :task &.{"run"};
+            if (try anyScript(ctx, r.dir, isSpringBoot)) break :task &.{"bootRun"};
+            if (try anyScript(ctx, r.dir, isApplication)) break :task &.{"run"};
             return ctx.inapplicable("no Gradle build script here applies the application or Spring Boot plugin", .{});
         },
     };
@@ -46,10 +46,10 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
 }
 
 /// Looks in this directory's build script and those one level down.
-fn anyScript(ctx: *Context, dir: []const u8, needle: []const u8) !bool {
-    for (scripts) |name| if (eco.contains(try ctx.readIn(dir, name), needle)) return true;
+fn anyScript(ctx: *Context, dir: []const u8, matches: *const fn ([]const u8) bool) !bool {
+    for (scripts) |name| if (try ctx.readIn(dir, name)) |text| if (matches(text)) return true;
     for (try eco.subdirs(ctx, dir)) |sub| for (scripts) |name| {
-        if (eco.contains(try ctx.readIn(try ctx.join(&.{ dir, sub }), name), needle)) return true;
+        if (try ctx.readIn(try ctx.join(&.{ dir, sub }), name)) |text| if (matches(text)) return true;
     };
     return false;
 }
@@ -63,4 +63,32 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
 
 fn ownsNested(ctx: *Context, dir: []const u8) Error!bool {
     return try ctx.existsIn(dir, "settings.gradle") or try ctx.existsIn(dir, "settings.gradle.kts");
+}
+
+fn isSpringBoot(text: []const u8) bool {
+    return eco.contains(text, "org.springframework.boot");
+}
+
+/// Whether the script applies Gradle's own application plugin. The word alone
+/// also appears in Android's "com.android.application" and in comments.
+fn isApplication(text: []const u8) bool {
+    const forms = [_][]const u8{ "id 'application'", "id \"application\"", "id(\"application\")", "id('application')", "apply plugin: 'application'", "apply plugin: \"application\"", "`application`", "application {" };
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n;");
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t");
+        if (std.mem.eql(u8, trimmed, "application")) return true;
+        for (forms) |form| if (std.mem.startsWith(u8, trimmed, form)) return true;
+    }
+    // Everything on one line: plugins { application }
+    const start = std.mem.indexOf(u8, text, "plugins {") orelse return false;
+    const end = std.mem.indexOfScalarPos(u8, text, start, '}') orelse return false;
+    var words = std.mem.tokenizeAny(u8, text[start + "plugins {".len .. end], " \t\r\n;");
+    while (words.next()) |word| if (std.mem.eql(u8, word, "application")) return true;
+    return false;
+}
+
+test isApplication {
+    try std.testing.expect(isApplication("plugins { application }"));
+    try std.testing.expect(isApplication("plugins {\n    id 'application'\n}"));
+    try std.testing.expect(!isApplication("plugins {\n    id(\"com.android.application\")\n}\n// an application"));
 }
