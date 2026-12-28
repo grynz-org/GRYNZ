@@ -26,5 +26,10 @@ pub fn main(init: std.process.Init) !void {
         try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = env.get("FAKE_DATA") orelse "output" });
     }
     try out.interface.flush();
+    if (env.get("FAKE_INTERLEAVE") != null) for (0..20) |i| {
+        var line: [16]u8 = undefined;
+        const file: std.Io.File = if (i % 2 == 0) .stdout() else .stderr();
+        try file.writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "line {d}\n", .{i}));
+    };
     if (env.get("FAKE_EXIT")) |code| std.process.exit(try std.fmt.parseInt(u8, code, 10));
 }

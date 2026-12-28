@@ -1,0 +1,277 @@
+const std = @import("std");
+const Sandbox = @import("harness.zig").Sandbox;
+const testing = std.testing;
+
+const all_tools = [_][]const u8{ "cargo", "go", "node", "npm", "pnpm", "yarn", "bun", "python", "uv", "poetry", "zig", "cmake", "ctest", "mvn", "gradle", "mix", "elixir", "rebar3", "erl", "java", "javac", "cxx" };
+
+const Case = struct { files: []const [2][]const u8, action: []const u8, args: []const []const u8 = &.{}, want: []const u8, code: u8 = 0 };
+
+const cases = [_]Case{
+    .{ .files = &.{ .{ "Cargo.toml", "[package]\nname='a'\n" }, .{ "src/main.rs", "" } }, .action = "build", .want = "fake: [build]" },
+    .{ .files = &.{ .{ "Cargo.toml", "[package]\nname='a'\n" }, .{ "src/main.rs", "" } }, .action = "run", .args = &.{ "--", "x" }, .want = "fake: [run] [--] [x]" },
+    .{ .files = &.{ .{ "Cargo.toml", "[package]\nname='a'\n" }, .{ "src/lib.rs", "" } }, .action = "run", .want = "is a library", .code = 2 },
+    .{ .files = &.{.{ "Cargo.toml", "[package]\nname='a'\n" }}, .action = "test", .args = &.{"--release"}, .want = "fake: [test] [--release]" },
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ "main.go", "package main\n" } }, .action = "build", .want = "fake: [build] [.]" },
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ "a.go", "package a\n" } }, .action = "build", .want = "fake: [build] [./...]" },
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ "cmd/x/main.go", "package main\n" }, .{ "cmd/y/main.go", "package main\n" } }, .action = "run", .want = "Pick one with --bin: x, y", .code = 2 },
+    .{ .files = &.{.{ "go.mod", "module a\n" }}, .action = "test", .want = "fake: [test] [./...]" },
+    .{ .files = &.{ .{ "package.json", "{\"scripts\":{\"build\":\"x\"}}" }, .{ "package-lock.json", "{}" } }, .action = "build", .args = &.{ "--", "-w" }, .want = "fake: [run] [build] [--] [-w]" },
+    .{ .files = &.{ .{ "package.json", "{\"scripts\":{\"dev\":\"x\"}}" }, .{ "pnpm-lock.yaml", "" } }, .action = "run", .args = &.{ "--", "-w" }, .want = "fake: [run] [dev] [-w]" },
+    .{ .files = &.{ .{ "package.json", "{}" }, .{ "yarn.lock", "" } }, .action = "deps", .want = "fake: [install]" },
+    .{ .files = &.{ .{ "package.json", "{}" }, .{ "package-lock.json", "{}" } }, .action = "deps", .want = "fake: [ci]" },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"test\":\"echo \\\"Error: no test specified\\\" && exit 1\"}}" }}, .action = "test", .want = "no test script", .code = 2 },
+    .{ .files = &.{ .{ "package.json", "{\"scripts\":{\"build\":\"x\"}}" }, .{ "yarn.lock", "" }, .{ "package-lock.json", "" } }, .action = "build", .want = "has both package-lock.json and yarn.lock", .code = 2 },
+    .{ .files = &.{ .{ "package.json", "{\"packageManager\":\"yarn@4\",\"scripts\":{\"build\":\"x\"}}" }, .{ "yarn.lock", "" }, .{ "package-lock.json", "" } }, .action = "build", .want = "fake: [run] [build]" },
+    .{ .files = &.{ .{ "pyproject.toml", "[project]\nname='a'\n[project.scripts]\nserve='a:b'\n" }, .{ "uv.lock", "" } }, .action = "run", .want = "fake: [run] [serve]" },
+    .{ .files = &.{ .{ "pyproject.toml", "[tool.pytest.ini_options]\n" }, .{ "poetry.lock", "" } }, .action = "test", .want = "fake: [run] [python] [-m] [pytest]" },
+    .{ .files = &.{ .{ "requirements.txt", "flask\n" }, .{ "app.py", "" } }, .action = "run", .want = "fake: [app.py]" },
+    .{ .files = &.{ .{ "requirements.txt", "" }, .{ "tests/test_a.py", "" } }, .action = "test", .want = "fake: [-m] [unittest] [discover] [-s] [tests]" },
+    .{ .files = &.{.{ "build.zig", "b.step(\"run\", \"\")" }}, .action = "run", .args = &.{ "--release", "--", "x" }, .want = "fake: [build] [run] [--release=safe] [--] [x]" },
+    .{ .files = &.{.{ "build.zig", "" }}, .action = "test", .want = "does not define a \"test\" step", .code = 2 },
+    .{ .files = &.{.{ "CMakeLists.txt", "" }}, .action = "test", .want = "fake: [--test-dir] [build] [-C] [Debug]" },
+    .{ .files = &.{.{ "pom.xml", "spring-boot-maven-plugin" }}, .action = "run", .want = "fake: [spring-boot:run]" },
+    .{ .files = &.{.{ "build.gradle.kts", "plugins { application }" }}, .action = "run", .args = &.{ "--", "a b" }, .want = "fake: [run] [--args='a b']" },
+    .{ .files = &.{.{ "mix.exs", "{:phoenix, \"~> 1.7\"}" }}, .action = "run", .want = "fake: [phx.server]" },
+    .{ .files = &.{.{ "rebar.config", "" }}, .action = "test", .want = "fake: [eunit]" },
+    .{ .files = &.{.{ "mix.exs", "" }}, .action = "build", .args = &.{"-r"}, .want = "fake: [compile]" },
+    .{ .files = &.{.{ "go.mod", "module a\n" }}, .action = "build", .args = &.{"--release"}, .want = "no meaning for Go", .code = 2 },
+};
+
+test "every ecosystem maps to its native command" {
+    for (cases) |case| {
+        const s = try Sandbox.init();
+        defer s.deinit();
+        try s.fakeTools(&all_tools, "");
+        for (case.files) |f| try s.write(f[0], f[1]);
+        try s.expect(try std.mem.concat(s.arena.allocator(), []const u8, &.{ &.{case.action}, case.args }), case.code, case.want);
+    }
+}
+
+test "commands work from subdirectories and run at the project root" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("app/go.mod", "module a\n");
+    try s.write("app/deep/er/x.txt", "");
+    const result = try s.runIn("app/deep/er", &.{ "test", "--json" });
+    try testing.expectEqual(0, result.code);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, result.out, .{});
+    defer parsed.deinit();
+    const cwd = parsed.value.object.get("steps").?.array.items[0].object.get("cwd").?.string;
+    try testing.expectEqualStrings("app", std.fs.path.basename(cwd));
+    // Naming a directory without a project must not act on a parent project.
+    try s.expect(&.{ "build", "app/deep" }, 2, "there is no project in app/deep");
+}
+
+test "several project types in one directory" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("Cargo.toml", "[package]\nname='a'\n");
+    try s.write("package.json", "{\"scripts\":{\"build\":\"x\"}}");
+    try s.expect(&.{"build"}, 2, "Choose one:");
+    try s.expect(&.{ "build", "--as", "node" }, 0, "fake: [run] [build]");
+    // Only Cargo can test here, so there is nothing to choose.
+    try s.expect(&.{"test"}, 0, "fake: [test]");
+    try s.fakeTools(&all_tools, "[project.\".\"]\necosystem = 'cargo'\n");
+    try s.expect(&.{"build"}, 0, "fake: [build]");
+}
+
+test "[commands] replaces detection" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "[commands]\nbuild = \"go 'a b' c\"\nrun = ['missing-tool-x']\n");
+    try s.expect(&.{ "build", "-n", "--", "d" }, 0, "go \"a b\" c d");
+    try s.expect(&.{"run"}, 127, "'missing-tool-x' (from [commands] in grynz.toml) not found");
+}
+
+test "doctor compares versions" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("package.json", "{\"engines\":{\"node\":\">=1.2 <2\"}}");
+    try s.expect(&.{"doctor"}, 0, "Everything these projects need is installed");
+    try s.write("package.json", "{\"engines\":{\"node\":\"^20\"}}");
+    try s.expect(&.{"doctor"}, 1, "grynz toolchain install node@20");
+    try s.expect(&.{ "doctor", "--json" }, 1, "\"verdict\": \"wrong_version\"");
+}
+
+fn monorepo(s: *Sandbox, extra: []const u8) !void {
+    try s.fakeTools(&all_tools, extra);
+    try s.write("libs/core/package.json", "{\"name\":\"core\",\"scripts\":{\"build\":\"x\"}}");
+    try s.write("libs/core/index.js", "1");
+    try s.write("libs/ui/package.json", "{\"name\":\"ui\",\"dependencies\":{\"core\":\"*\"},\"scripts\":{\"build\":\"x\"}}");
+    try s.write("apps/web/package.json", "{\"name\":\"web\",\"dependencies\":{\"ui\":\"*\"},\"scripts\":{\"build\":\"x\"}}");
+    try s.write("services/api/go.mod", "module api\n");
+    try s.write("node_modules/junk/package.json", "{\"name\":\"junk\",\"scripts\":{\"build\":\"x\"}}");
+}
+
+fn position(text: []const u8, needle: []const u8) !usize {
+    return std.mem.indexOf(u8, text, needle) orelse {
+        std.debug.print("missing '{s}' in:\n{s}\n", .{ needle, text });
+        return error.TextNotFound;
+    };
+}
+
+test "graph finds projects and edges, and skips node_modules" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, "");
+    const result = try s.run(&.{"graph"});
+    try testing.expectEqual(0, result.code);
+    _ = try position(result.out, "apps/web Node.js\n  needs libs/ui\n");
+    _ = try position(result.out, "libs/ui Node.js\n  needs libs/core\n");
+    _ = try position(result.out, "services/api Go\n");
+    try testing.expect(std.mem.indexOf(u8, result.out, "junk") == null);
+}
+
+test "--all runs dependencies first" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, "");
+    const result = try s.run(&.{ "build", "--all", "-j", "4" });
+    try testing.expectEqual(0, result.code);
+    try testing.expect(try position(result.out, "ok libs/core") < try position(result.out, "ok libs/ui"));
+    try testing.expect(try position(result.out, "ok libs/ui") < try position(result.out, "ok apps/web"));
+    _ = try position(result.out, "build: 4 ok, 0 cached, 0 failed, 0 skipped");
+    const part = try s.run(&.{ "build", "--all", "libs/ui" });
+    _ = try position(part.out, "build: 2 ok");
+}
+
+test "--all keeps stdout and stderr in order" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, "");
+    try s.env.put("FAKE_INTERLEAVE", "1");
+    const result = try s.run(&.{ "build", "--all" });
+    const a = s.arena.allocator();
+    var expected: std.ArrayList(u8) = .empty;
+    for (0..20) |i| try expected.appendSlice(a, try std.fmt.allocPrint(a, "  line {d}\n", .{i}));
+    try testing.expectEqual(4, std.mem.count(u8, result.out, expected.items));
+}
+
+test "--all stops dependents after a failure" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, "");
+    try s.env.put("FAKE_EXIT", "5");
+    const result = try s.run(&.{ "build", "--all", "-j", "1", "--keep-going" });
+    try testing.expectEqual(5, result.code);
+    _ = try position(result.out, "skipped libs/ui apps/web");
+    _ = try position(result.out, "2 failed, 2 skipped");
+}
+
+test "graph problems are reported" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, "[project.'libs/core']\ndepends = ['apps/web']\n");
+    try s.expect(&.{"graph"}, 1, "depend on each other");
+    try monorepo(s, "[project.'libs/core']\ndepends = ['nope']\n");
+    try s.expect(&.{"graph"}, 2, "'nope', which is not a project here");
+    try monorepo(s, "[project.'libs/typo']\ndepends = []\n");
+    try s.expect(&.{"graph"}, 2, "no project in that directory");
+}
+
+const caching =
+    \\[project."libs/core"]
+    \\outputs = ["dist"]
+    \\env_keys = ["MODE"]
+    \\[project."libs/ui"]
+    \\outputs = ["dist"]
+    \\
+;
+
+test "cache: hits, restores, and invalidates" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, caching);
+    try s.env.put("FAKE_WRITE", "dist/out.txt");
+    const build = [_][]const u8{ "build", "--all", "libs/ui" };
+    try s.expect(&build, 0, "2 ok, 0 cached");
+    try s.expect(&build, 0, "0 ok, 2 cached");
+
+    // Deleted and altered outputs come back exactly; stale files go away.
+    try s.tmp.dir.deleteTree(testing.io, "libs/core/dist");
+    try s.write("libs/ui/dist/out.txt", "tampered");
+    try s.write("libs/ui/dist/stale.txt", "x");
+    try s.expect(&build, 0, "0 ok, 2 cached");
+    try testing.expectEqualStrings("output", try s.read("libs/core/dist/out.txt"));
+    try testing.expectEqualStrings("output", try s.read("libs/ui/dist/out.txt"));
+    try testing.expect(!s.exists("libs/ui/dist/stale.txt"));
+
+    // A dependency's source change rebuilds its dependents too.
+    try s.write("libs/core/index.js", "2");
+    try s.expect(&build, 0, "2 ok, 0 cached");
+    // Going back to an earlier state is a hit again.
+    try s.write("libs/core/index.js", "1");
+    try s.expect(&build, 0, "0 ok, 2 cached");
+
+    // Declared environment, tool version and command line are all inputs.
+    try s.env.put("MODE", "x");
+    try s.expect(&build, 0, "2 ok, 0 cached");
+    try s.env.put("FAKE_VERSION", "9.9.9");
+    try s.expect(&build, 0, "2 ok, 0 cached");
+    try s.expect(&.{ "build", "--all", "libs/ui", "--", "--flag" }, 0, "2 ok, 0 cached");
+    try s.expect(&.{ "build", "--all", "libs/ui", "--no-cache" }, 0, "2 ok, 0 cached");
+}
+
+test "cache: failures and undeclared outputs are never stored" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, caching);
+    const build = [_][]const u8{ "build", "--all", "libs/core" };
+    try s.env.put("FAKE_EXIT", "3");
+    try s.expect(&build, 3, "1 failed");
+    try s.expect(&build, 3, "1 failed");
+    _ = s.env.swapRemove("FAKE_EXIT");
+    try s.expect(&build, 0, "did not produce 'dist'");
+    try s.env.put("FAKE_WRITE", "dist/a.txt");
+    try s.expect(&build, 0, "1 ok, 0 cached");
+    try s.expect(&build, 0, "0 ok, 1 cached");
+
+    try s.env.put("FAKE_WRITE", "generated.txt");
+    try s.write("libs/core/index.js", "3");
+    try s.expect(&build, 0, "libs/core/generated.txt changed during the build");
+}
+
+test "cache: damaged entries are rebuilt" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try monorepo(s, caching);
+    try s.env.put("FAKE_WRITE", "dist/out.txt");
+    const build = [_][]const u8{ "build", "--all", "libs/core" };
+    try s.expect(&build, 0, "1 ok");
+    var blobs = try s.tmp.dir.openDir(testing.io, ".home/cache/blobs", .{ .iterate = true });
+    defer blobs.close(testing.io);
+    var walker = try blobs.walk(testing.allocator);
+    defer walker.deinit();
+    while (try walker.next(testing.io)) |entry| {
+        if (entry.kind == .file) try entry.dir.writeFile(testing.io, .{ .sub_path = entry.basename, .data = "damaged" });
+    }
+    try s.expect(&build, 0, "1 ok, 0 cached");
+    try s.expect(&build, 0, "0 ok, 1 cached");
+    try testing.expectEqualStrings("output", try s.read("libs/core/dist/out.txt"));
+}
+
+test "cache: outputs outside the project are refused" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    for ([_][]const u8{ "..", ".", "../ui", "/" }) |path| {
+        try monorepo(s, try std.fmt.allocPrint(s.arena.allocator(), "[project.'libs/core']\noutputs = ['{s}']\n", .{path}));
+        try s.expect(&.{ "build", "--all", "libs/core" }, 2, "must be a path inside that project");
+        try testing.expect(s.exists("libs/ui/package.json"));
+    }
+}
+
+test "help, completions, cache and toolchain housekeeping" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.expect(&.{"help"}, 0, "--keep-going");
+    try s.expect(&.{}, 0, "Usage: grynz");
+    for ([_][]const u8{ "bash", "zsh", "fish", "powershell" }) |shell| try s.expect(&.{ "completions", shell }, 0, "toolchain");
+    try s.expect(&.{ "completions", "tcsh" }, 2, "which shell?");
+    try s.expect(&.{ "cache", "clear" }, 0, "cache cleared");
+    try s.expect(&.{"cache"}, 0, "0 files");
+    try s.expect(&.{ "toolchain", "install", "cobol" }, 2, "GRYNZ cannot install 'cobol'");
+    try s.expect(&.{ "toolchain", "remove", "go" }, 2, "not installed by GRYNZ");
+}

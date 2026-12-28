@@ -73,7 +73,7 @@ test "mistakes are reported with a usage status" {
     try s.write("a.rb", "");
     try s.expect(&.{"frob"}, 2, "unknown command 'frob'");
     try s.expect(&.{"a.c"}, 2, "grynz run a.c");
-    try s.expect(&.{"build"}, 2, "which file?");
+    try s.expect(&.{"build"}, 2, "no project found");
     try s.expect(&.{ "build", "a.c", "--frob" }, 2, "unknown option '--frob'");
     try s.expect(&.{ "build", "a.c", "--out" }, 2, "--out needs a value");
     try s.expect(&.{ "build", "a.c", "--entry", "x" }, 2, "does not apply");
