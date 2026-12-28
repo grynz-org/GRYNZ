@@ -1,0 +1,172 @@
+//! Compares the tools a repository asks for with the ones installed. It never
+//! runs project code: version commands run in a neutral directory, where no
+//! wrapper script or toolchain file from the repository can take effect.
+
+const std = @import("std");
+const eco = @import("ecosystem.zig");
+const languages = @import("languages.zig");
+const process = @import("process.zig");
+const tools = @import("tools.zig");
+const versions = @import("version.zig");
+const workspace = @import("workspace.zig");
+const Context = @import("context.zig").Context;
+const Error = @import("context.zig").Error;
+
+const Probe = struct {
+    tool: tools.Resolved,
+    version: ?versions.Version = null,
+};
+
+pub const Verdict = enum { ok, missing, wrong_version, unknown };
+
+const Row = struct {
+    probe: usize,
+    need: eco.Need,
+    verdict: Verdict = .ok,
+};
+
+const Section = struct { title: []const u8, ecosystem: []const u8, rows: []Row };
+
+/// Returns true when everything the repository needs is in place.
+pub fn repository(ctx: *Context, w: workspace.Workspace, json: bool) Error!bool {
+    var probes: std.ArrayList(Probe) = .empty;
+    var sections: std.ArrayList(Section) = .empty;
+    for (w.nodes) |node| for (node.projects) |project| {
+        const needs = try project.ecosystem.needs(ctx, node.dir);
+        const rows = try ctx.arena.alloc(Row, needs.len);
+        for (needs, rows) |need, *row| row.* = .{ .need = need, .probe = try probeFor(ctx, &probes, need.tool) };
+        try sections.append(ctx.arena, .{ .title = node.id, .ecosystem = project.ecosystem.name, .rows = rows });
+    };
+    try runProbes(ctx, probes.items);
+
+    var healthy = true;
+    for (sections.items) |section| for (section.rows) |*row| {
+        row.verdict = judge(row.need, probes.items[row.probe]);
+        if (row.verdict == .missing or row.verdict == .wrong_version) healthy = false;
+    };
+    if (json) {
+        writeJson(ctx, sections.items, probes.items, healthy) catch return error.OutOfMemory;
+        return healthy;
+    }
+    for (sections.items) |section| {
+        const title = if (std.mem.eql(u8, section.title, ".")) std.fs.path.basename(w.root) else section.title;
+        ctx.out.print("{s} {s}\n", .{ ctx.style(.bold, title), ctx.style(.dim, section.ecosystem) }) catch {};
+        for (section.rows) |row| print(ctx, row, probes.items[row.probe]);
+    }
+    if (healthy) {
+        ctx.out.print("\n{s}\n", .{ctx.style(.green, "Everything these projects need is installed.")}) catch {};
+    } else try advise(ctx, sections.items);
+    return healthy;
+}
+
+/// Lists all supported languages and whether their tools are installed.
+pub fn allLanguages(ctx: *Context) Error!void {
+    var probes: std.ArrayList(Probe) = .empty;
+    for (languages.all) |l| for (l.tools) |spec| {
+        _ = try probeFor(ctx, &probes, spec);
+    };
+    try runProbes(ctx, probes.items);
+    for (languages.all) |l| for (l.tools, 0..) |spec, i| {
+        const probe = probes.items[try probeFor(ctx, &probes, spec)];
+        ctx.out.print("{s: <12}", .{if (i == 0) l.name else ""}) catch {};
+        print(ctx, .{ .probe = 0, .need = .{ .tool = spec }, .verdict = if (probe.tool.found) .ok else .missing }, probe);
+    };
+}
+
+fn probeFor(ctx: *Context, probes: *std.ArrayList(Probe), spec: *const tools.Spec) !usize {
+    for (probes.items, 0..) |p, i| if (p.tool.spec == spec) return i;
+    try probes.append(ctx.arena, .{ .tool = try tools.resolve(ctx, spec) });
+    return probes.items.len - 1;
+}
+
+fn runProbes(ctx: *Context, probes: []Probe) Error!void {
+    std.Io.Dir.cwd().createDirPath(ctx.io, ctx.home) catch {};
+    var group: std.Io.Group = .init;
+    for (probes) |*probe| if (probe.tool.found) group.async(ctx.io, ask, .{ ctx, probe });
+    group.await(ctx.io) catch {};
+}
+
+fn ask(ctx: *Context, probe: *Probe) void {
+    const argv = std.mem.concat(ctx.arena, []const u8, &.{ probe.tool.argv, probe.tool.spec.version_args }) catch return;
+    probe.version = versions.find(process.capture(ctx, argv, ctx.home) orelse return);
+}
+
+fn judge(need: eco.Need, probe: Probe) Verdict {
+    if (!probe.tool.found) return .missing;
+    const requirement = need.requirement orelse return .ok;
+    const v = probe.version orelse return .unknown;
+    if (need.fetches_itself) |range| if (versions.satisfies(range, v) orelse false) return .ok;
+    const satisfied = versions.satisfies(requirement, v) orelse return .unknown;
+    return if (satisfied) .ok else .wrong_version;
+}
+
+fn print(ctx: *Context, row: Row, probe: Probe) void {
+    const mark = switch (row.verdict) {
+        .ok => ctx.style(.green, "ok     "),
+        .missing => ctx.style(.red, "missing"),
+        .wrong_version => ctx.style(.red, "version"),
+        .unknown => ctx.style(.yellow, "check  "),
+    };
+    ctx.out.print("  {s} {s}", .{ mark, probe.tool.label }) catch {};
+    if (probe.version) |v| ctx.out.print(" {f}", .{v}) catch {};
+    if (row.need.requirement) |r| ctx.out.print(", wants {s} ({s})", .{ r, row.need.source }) catch {};
+    if (probe.tool.found) ctx.out.print("  {s}", .{ctx.style(.dim, probe.tool.argv[0])}) catch {};
+    ctx.out.writeAll("\n") catch {};
+}
+
+fn advise(ctx: *Context, sections: []const Section) !void {
+    var told: std.ArrayList([]const u8) = .empty;
+    ctx.out.writeAll("\nTo fix:\n") catch {};
+    for (sections) |section| next: for (section.rows) |row| {
+        if (row.verdict != .missing and row.verdict != .wrong_version) continue;
+        const spec = row.need.tool;
+        const line = if (spec.toolchain) |name| line: {
+            const partial = versions.parse(std.mem.trimStart(u8, row.need.requirement orelse "", "<>=^~ v"));
+            // ">=18" is met by the newest release, which is the default choice.
+            const open = row.need.requirement == null or std.mem.startsWith(u8, row.need.requirement.?, ">");
+            if (open or partial == null) break :line try ctx.print("grynz toolchain install {s}", .{name});
+            const v = partial.?.version;
+            break :line switch (partial.?.parts) {
+                0, 1 => try ctx.print("grynz toolchain install {s}@{d}", .{ name, v.major }),
+                else => try ctx.print("grynz toolchain install {s}@{d}.{d}", .{ name, v.major, v.minor }),
+            };
+        } else tools.hint(spec);
+        for (told.items) |old| if (std.mem.eql(u8, old, line)) continue :next;
+        try told.append(ctx.arena, line);
+        ctx.out.print("  {s}\n", .{line}) catch {};
+    };
+}
+
+fn writeJson(ctx: *Context, sections: []const Section, probes: []const Probe, healthy: bool) !void {
+    var js: std.json.Stringify = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } };
+    try js.beginObject();
+    try js.objectField("healthy");
+    try js.write(healthy);
+    try js.objectField("projects");
+    try js.beginArray();
+    for (sections) |section| {
+        try js.beginObject();
+        try js.objectField("path");
+        try js.write(section.title);
+        try js.objectField("ecosystem");
+        try js.write(section.ecosystem);
+        try js.objectField("tools");
+        try js.beginArray();
+        for (section.rows) |row| {
+            const probe = probes[row.probe];
+            try js.write(.{
+                .tool = probe.tool.label,
+                .verdict = row.verdict,
+                .path = if (probe.tool.found) probe.tool.argv[0] else null,
+                .version = if (probe.version) |v| try ctx.print("{f}", .{v}) else null,
+                .requirement = row.need.requirement,
+                .source = if (row.need.requirement != null) row.need.source else null,
+            });
+        }
+        try js.endArray();
+        try js.endObject();
+    }
+    try js.endArray();
+    try js.endObject();
+    try ctx.out.writeAll("\n");
+}
