@@ -1,0 +1,76 @@
+name: release
+
+# Pushing a tag such as v0.8.0-alpha builds every platform and prepares a draft
+# release. Nothing is public until someone publishes the draft.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        target:
+          - x86_64-windows
+          - aarch64-windows
+          - x86_64-linux-musl
+          - aarch64-linux-musl
+          - x86_64-macos
+          - aarch64-macos
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          cache-key: ${{ matrix.target }}
+      - name: Check that the tag matches build.zig.zon
+        run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
+      - run: zig build -Doptimize=safe -Dtarget="$TARGET"
+      - name: Package
+        run: |
+          name="grynz-${GITHUB_REF_NAME#v}-${TARGET%-musl}"
+          mkdir -p "dist/$name"
+          cp LICENSE README.md "dist/$name/"
+          cd dist
+          if [[ "$TARGET" == *windows ]]; then
+            cp ../zig-out/bin/grynz.exe "$name/"
+            zip -qr "$name.zip" "$name"
+          else
+            cp ../zig-out/bin/grynz "$name/"
+            tar czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Draft the release
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir parts
+          mkdir dist && find parts -type f -exec mv {} dist/ \;
+          cd dist
+          test "$(ls | wc -l)" -eq 6
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag --generate-notes --title "GRYNZ $GITHUB_REF_NAME" *
