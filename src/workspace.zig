@@ -19,6 +19,11 @@ pub const Node = struct {
     projects: []const eco.Project,
     /// Indexes of the nodes that must finish first.
     deps: []const usize = &.{},
+    /// The ones among `deps` that grynz.toml declares.
+    declared: []const usize = &.{},
+    /// Some dependency is missing from `deps`, here or further down, because it
+    /// would close a loop. Such a project cannot be cached safely.
+    loose: bool = false,
 };
 
 pub const Workspace = struct {
@@ -52,6 +57,15 @@ const skipped = [_][]const u8{
 pub fn isSkipped(name: []const u8) bool {
     if (name.len > 0 and name[0] == '.') return true;
     for (skipped) |s| if (std.mem.eql(u8, s, name)) return true;
+    return false;
+}
+
+/// Sample projects that exist to be read by tests or copied by generators.
+/// [workspace] include brings one back.
+const samples = [_][]const u8{ "fixtures", "__fixtures__", "fixture", "test_data", "test-data", "templates", "template" };
+
+fn isSample(name: []const u8) bool {
+    for (samples) |s| if (std.mem.eql(u8, s, name)) return true;
     return false;
 }
 
@@ -89,7 +103,7 @@ fn walk(ctx: *Context, root: []const u8, dir: []const u8, nodes: *std.ArrayList(
 
     const ignored = try ctx.config.list(ctx.arena, &.{ "workspace", "ignore" });
     next: for (try eco.subdirs(ctx, dir)) |name| {
-        if (isSkipped(name)) continue;
+        if (isSkipped(name) or isSample(name)) continue;
         const child = try ctx.join(&.{ dir, name });
         const child_id = try eco.relative(ctx, root, child);
         for (ignored) |path| if (std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), child_id)) continue :next;
@@ -102,10 +116,17 @@ fn walk(ctx: *Context, root: []const u8, dir: []const u8, nodes: *std.ArrayList(
 fn connect(ctx: *Context, w: Workspace) Error!void {
     for (w.nodes, 0..) |*node, i| {
         var deps: std.ArrayList(usize) = .empty;
+        var declared: std.ArrayList(usize) = .empty;
         for (node.projects) |project| {
             const collect = project.ecosystem.links orelse continue;
             var links: eco.Links = .{ .ctx = ctx, .dir = node.dir };
-            try collect(&links);
+            collect(&links) catch |err| {
+                if (err != error.Reported) return err;
+                // One unreadable manifest must not hide the other projects.
+                ctx.note("ignoring the dependencies of {s}: {s}", .{ node.id, ctx.failure.?.message });
+                ctx.failure = null;
+                continue;
+            };
             for (links.paths.items) |path| if (containing(w, path)) |j| try add(ctx, &deps, i, j);
             for (links.names.items) |name| for (w.nodes, 0..) |other, j| for (other.projects) |p| {
                 if (p.ecosystem == project.ecosystem and std.mem.eql(u8, p.name, name)) try add(ctx, &deps, i, j);
@@ -114,13 +135,15 @@ fn connect(ctx: *Context, w: Workspace) Error!void {
         for (try eco.projectSetting(ctx, node.dir, "depends") orelse &.{}) |id| {
             const j = w.find(id) orelse return ctx.fail(Exit.usage, "grynz.toml: [project.\"{s}\"] depends on '{s}', which is not a project here.\n  See 'grynz graph' for the names.", .{ node.id, id });
             try add(ctx, &deps, i, j);
+            try add(ctx, &declared, i, j);
         }
         node.deps = deps.items;
+        node.declared = declared.items;
     }
     if (ctx.config.raw == .object) if (ctx.config.raw.object.get("project")) |table| for (table.object.keys()) |id| {
         if (w.find(id) == null) return ctx.fail(Exit.usage, "grynz.toml configures [project.\"{s}\"], but there is no project in that directory", .{id});
     };
-    try rejectCycles(ctx, w);
+    try breakLoops(ctx, w);
 }
 
 /// The node at `path`, or the closest one above it that builds it.
@@ -140,27 +163,56 @@ fn add(ctx: *Context, deps: *std.ArrayList(usize), from: usize, to: usize) !void
     try deps.append(ctx.arena, to);
 }
 
-fn rejectCycles(ctx: *Context, w: Workspace) Error!void {
-    const state = try ctx.arena.alloc(enum { new, active, done }, w.nodes.len);
+/// Go modules and npm packages may depend on each other in a loop, because
+/// their tools do not need one built before the other. Such a loop is opened by
+/// dropping its last edge. A loop that grynz.toml takes part in is a mistake.
+fn breakLoops(ctx: *Context, w: Workspace) Error!void {
+    const state = try ctx.arena.alloc(State, w.nodes.len);
     @memset(state, .new);
     var path: std.ArrayList(usize) = .empty;
-    const Visit = struct {
-        fn visit(c: *Context, ws: Workspace, s: @TypeOf(state), p: *std.ArrayList(usize), i: usize) Error!void {
-            if (s[i] == .done) return;
-            if (s[i] == .active) {
-                var out: std.Io.Writer.Allocating = .init(c.arena);
-                const start = std.mem.indexOfScalar(usize, p.items, i).?;
-                for (p.items[start..]) |j| out.writer.print("{s} -> ", .{ws.nodes[j].id}) catch return error.OutOfMemory;
-                return c.fail(Exit.failure, "these projects depend on each other: {s}{s}", .{ out.written(), ws.nodes[i].id });
-            }
-            s[i] = .active;
-            try p.append(c.arena, i);
-            for (ws.nodes[i].deps) |j| try visit(c, ws, s, p, j);
-            _ = p.pop();
-            s[i] = .done;
+    for (0..w.nodes.len) |i| try visit(ctx, w, state, &path, i);
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (w.nodes) |*node| {
+            if (node.loose) continue;
+            node.loose = for (node.deps) |j| {
+                if (w.nodes[j].loose) break true;
+            } else false;
+            changed = changed or node.loose;
         }
-    };
-    for (0..w.nodes.len) |i| try Visit.visit(ctx, w, state, &path, i);
+    }
+}
+
+const State = enum { new, active, done };
+
+fn visit(ctx: *Context, w: Workspace, state: []State, path: *std.ArrayList(usize), i: usize) Error!void {
+    state[i] = .active;
+    try path.append(ctx.arena, i);
+    var kept: std.ArrayList(usize) = .empty;
+    for (w.nodes[i].deps) |j| {
+        if (state[j] == .active) {
+            try rejectDeclared(ctx, w, path.items[std.mem.indexOfScalar(usize, path.items, j).?..]);
+            w.nodes[i].loose = true;
+            continue;
+        }
+        if (state[j] == .new) try visit(ctx, w, state, path, j);
+        try kept.append(ctx.arena, j);
+    }
+    w.nodes[i].deps = kept.items;
+    _ = path.pop();
+    state[i] = .done;
+}
+
+fn rejectDeclared(ctx: *Context, w: Workspace, loop: []const usize) Error!void {
+    var out: std.Io.Writer.Allocating = .init(ctx.arena);
+    var declared = false;
+    for (loop, 0..) |i, k| {
+        const next = loop[(k + 1) % loop.len];
+        if (std.mem.indexOfScalar(usize, w.nodes[i].declared, next) != null) declared = true;
+        out.writer.print("{s} -> ", .{w.nodes[i].id}) catch return error.OutOfMemory;
+    }
+    if (declared) return ctx.fail(Exit.failure, "these projects depend on each other: {s}{s}.\n  Remove one of the 'depends' entries in grynz.toml.", .{ out.written(), w.nodes[loop[0]].id });
 }
 
 pub const RunOptions = struct {
@@ -218,6 +270,7 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
             .dir = node.dir,
             .args = options.args,
             .release = options.release and releases(node),
+            .everything = true,
         }, null) catch |err| {
             if (err == error.Reported and ctx.failure.?.inapplicable) {
                 ctx.failure = null;
@@ -397,6 +450,8 @@ const Runner = struct {
         if (entry) |e| if (e.enabled and status.success()) {
             outcome.note = try cache.store(ctx, r.w, node, e, output);
         };
+        if (entry != null and node.loose and try cache.configured(ctx, node.dir, r.options.action))
+            outcome.note = "not cached: this project is part of a dependency loop";
         return outcome;
     }
 

@@ -253,6 +253,31 @@ pub fn find(ctx: *Context, name: []const u8) !?[]const u8 {
     for (ctx.managed) |m| {
         if (try executableAt(ctx, try ctx.join(&.{ m.bin, name }))) |found| return found;
     }
+    return findOnSystem(ctx, name);
+}
+
+/// Searching PATH means hundreds of file lookups, and a large repository asks
+/// for the same few tools again and again. Only hits are kept, so a tool that
+/// gets installed meanwhile is found.
+var remembered: struct {
+    mutex: std.Io.Mutex = .init,
+    paths: std.array_hash_map.String([]const u8) = .empty,
+} = .{};
+
+fn findOnSystem(ctx: *Context, name: []const u8) !?[]const u8 {
+    {
+        remembered.mutex.lockUncancelable(ctx.io);
+        defer remembered.mutex.unlock(ctx.io);
+        if (remembered.paths.get(name)) |path| return path;
+    }
+    const path = try search(ctx, name) orelse return null;
+    remembered.mutex.lockUncancelable(ctx.io);
+    defer remembered.mutex.unlock(ctx.io);
+    try remembered.paths.put(ctx.arena, name, path);
+    return path;
+}
+
+fn search(ctx: *Context, name: []const u8) !?[]const u8 {
     // Windows puts Microsoft Store placeholders for python in WindowsApps. They
     // only open the Store, so prefer any other match.
     var placeholder: ?[]const u8 = null;

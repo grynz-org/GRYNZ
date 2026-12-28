@@ -43,7 +43,7 @@ pub fn directory(ctx: *Context) ![]const u8 {
     return ctx.join(&.{ ctx.home, "cache" });
 }
 
-fn configured(ctx: *Context, dir: []const u8, action: eco.Action) Error!bool {
+pub fn configured(ctx: *Context, dir: []const u8, action: eco.Action) Error!bool {
     const outputs = try eco.projectSetting(ctx, dir, "outputs");
     const actions = try eco.projectSetting(ctx, dir, "cache") orelse
         return outputs != null and action == .build;
@@ -113,7 +113,7 @@ pub fn prepare(ctx: *Context, w: workspace.Workspace, node: workspace.Node, acti
     for (deps) |dep| h.update(&dep);
     var key: Key = undefined;
     h.final(&key);
-    return .{ .key = key, .enabled = try configured(ctx, node.dir, action), .dir = node.dir, .outputs = outputs, .inputs = inputs };
+    return .{ .key = key, .enabled = !node.loose and try configured(ctx, node.dir, action), .dir = node.dir, .outputs = outputs, .inputs = inputs };
 }
 
 /// Length-prefixed, so ("ab","c") and ("a","bc") differ.

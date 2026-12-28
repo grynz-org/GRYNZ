@@ -78,5 +78,7 @@ test {
     _ = toolchain;
     _ = @import("languages/java.zig");
     _ = @import("ecosystems/go.zig");
+    _ = @import("ecosystems/mix.zig");
+    _ = @import("ecosystems/gradle.zig");
     _ = @import("ecosystems/zig.zig");
 }

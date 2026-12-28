@@ -37,7 +37,12 @@ pub fn repository(ctx: *Context, w: workspace.Workspace, json: bool) Error!bool 
     defer ctx.managed = before;
     for (w.nodes) |node| for (node.projects) |project| {
         ctx.managed = try toolchain.forDir(ctx, node.dir, node.projects);
-        const needs = try eco.needs(ctx, project);
+        const needs = eco.needs(ctx, project) catch |err| {
+            if (err != error.Reported) return err;
+            ctx.note("skipping {s}: {s}", .{ node.id, ctx.failure.?.message });
+            ctx.failure = null;
+            continue;
+        };
         const rows = try ctx.arena.alloc(Row, needs.len);
         for (needs, rows) |need, *row| row.* = .{ .need = need, .probe = try probeFor(ctx, &probes, need.tool) };
         try sections.append(ctx.arena, .{ .title = node.id, .ecosystem = project.ecosystem.name, .rows = rows });
@@ -53,11 +58,22 @@ pub fn repository(ctx: *Context, w: workspace.Workspace, json: bool) Error!bool 
         writeJson(ctx, sections.items, probes.items, healthy) catch return error.OutOfMemory;
         return healthy;
     }
+    // In a large repository the interesting part is what is wrong.
+    const brief = sections.items.len > 12;
+    var fine: usize = 0;
     for (sections.items) |section| {
+        const good = for (section.rows) |row| {
+            if (row.verdict != .ok) break false;
+        } else true;
+        if (brief and good) {
+            fine += 1;
+            continue;
+        }
         const title = if (std.mem.eql(u8, section.title, ".")) std.fs.path.basename(w.root) else section.title;
         ctx.out.print("{s} {s}\n", .{ ctx.style(.bold, title), ctx.style(.dim, section.ecosystem) }) catch {};
         for (section.rows) |row| print(ctx, row, probes.items[row.probe]);
     }
+    if (fine > 0) ctx.out.print("{d} {s} of {d} have what they need\n", .{ fine, if (fine == 1) "project" else "projects", sections.items.len }) catch {};
     if (healthy) {
         ctx.out.print("\n{s}\n", .{ctx.style(.green, "Everything these projects need is installed.")}) catch {};
     } else try advise(ctx, sections.items);
@@ -113,6 +129,8 @@ fn print(ctx: *Context, row: Row, probe: Probe) void {
         .unknown => ctx.style(.yellow, "check  "),
     };
     ctx.out.print("  {s} {s}", .{ mark, probe.tool.label }) catch {};
+    // "zig c++" and "corepack pnpm" are more telling than their first word.
+    for (probe.tool.argv[@min(1, probe.tool.argv.len)..]) |arg| ctx.out.print(" {s}", .{arg}) catch {};
     if (probe.version) |v| ctx.out.print(" {f}", .{v}) catch {};
     if (row.need.requirement) |r| ctx.out.print(", wants {s} ({s})", .{ r, row.need.source }) catch {};
     if (probe.tool.found) ctx.out.print("  {s}", .{ctx.style(.dim, probe.tool.argv[0])}) catch {};

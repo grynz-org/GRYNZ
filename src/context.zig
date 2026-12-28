@@ -90,12 +90,14 @@ pub const Context = struct {
         return stat.kind == .directory;
     }
 
-    /// Returns null when the file does not exist or cannot be read.
+    /// Reads a text file without its byte order mark, if it has one. Returns
+    /// null when the file does not exist or cannot be read.
     pub fn read(ctx: *Context, path: []const u8) std.mem.Allocator.Error!?[]const u8 {
-        return std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch |err| switch (err) {
+        const text = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => null,
         };
+        return if (std.mem.startsWith(u8, text, "\xEF\xBB\xBF")) text[3..] else text;
     }
 
     pub fn readIn(ctx: *Context, dir: []const u8, name: []const u8) std.mem.Allocator.Error!?[]const u8 {

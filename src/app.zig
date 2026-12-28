@@ -202,14 +202,27 @@ fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Erro
     }
     try process.check(ctx, plan);
     if (announce and !options.quiet) for (plan.steps) |step| {
-        const text = try plans.display(ctx.arena, step);
-        const short = if (plan.scratch) |dir| try std.mem.replaceOwned(u8, ctx.arena, text, dir, "<temp>") else text;
-        ctx.err.print("{s}\n", .{ctx.style(.dim, try ctx.print("$ {s}", .{short}))}) catch {};
+        ctx.err.print("{s}\n", .{ctx.style(.dim, try ctx.print("$ {s}", .{try shown(ctx, plan, step)}))}) catch {};
     };
     return process.run(ctx, plan);
 }
 
 const verbs = [_]eco.Action{ .build, .run, .@"test", .deps };
+
+fn writeVerb(ctx: *Context, verb: []const u8, plan: Plan, suffix: []const u8) !void {
+    for (plan.steps, 0..) |step, i| {
+        write(ctx, "  {s}{s}", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{if (i == 0) verb else ""})), try shown(ctx, plan, step) });
+        if (i + 1 == plan.steps.len) write(ctx, "{s}", .{ctx.style(.dim, suffix)});
+        if (!step.tool.found) write(ctx, "  {s}", .{ctx.style(.yellow, "(not installed)")});
+        write(ctx, "\n", .{});
+    }
+}
+
+/// A step as text, without the random name of the temporary directory.
+fn shown(ctx: *Context, plan: Plan, step: plans.Step) ![]const u8 {
+    const text = try plans.display(ctx.arena, step);
+    return if (plan.scratch) |dir| std.mem.replaceOwned(u8, ctx.arena, text, dir, "<temp>") else text;
+}
 
 /// Bare `grynz`: what is this, and what would each command do?
 fn info(ctx: *Context, options: cli.Options) Error!Status {
@@ -242,17 +255,25 @@ fn info(ctx: *Context, options: cli.Options) Error!Status {
     for (verbs) |action| {
         const verb = @tagName(action);
         if (eco.choose(ctx, ctx.cwd, .{ .action = action, .dir = ctx.cwd }, null)) |choice| {
-            for (choice.plan.steps, 0..) |step, i| {
-                write(ctx, "  {s}{s}", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{if (i == 0) verb else ""})), try plans.display(ctx.arena, step) });
-                if (!step.tool.found) write(ctx, "  {s}", .{ctx.style(.yellow, "(not installed)")});
-                write(ctx, "\n", .{});
+            try writeVerb(ctx, verb, choice.plan, "");
+            continue;
+        } else |err| if (err != error.Reported) return err;
+        const text = ctx.failure.?.message;
+        if (found.len > 1) {
+            // Several kinds of project: show what each would do.
+            var first = true;
+            for (found) |p| {
+                const choice = eco.choose(ctx, ctx.cwd, .{ .action = action, .dir = ctx.cwd }, p.ecosystem.id) catch |err| {
+                    if (err != error.Reported) return err;
+                    continue;
+                };
+                try writeVerb(ctx, if (first) verb else "", choice.plan, try ctx.print("  (--as {s})", .{p.ecosystem.id}));
+                first = false;
             }
-        } else |err| {
-            if (err != error.Reported) return err;
-            const text = ctx.failure.?.message;
-            const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
-            write(ctx, "  {s}{s}\n", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{verb})), ctx.style(.dim, first) });
+            if (!first) continue;
         }
+        const line = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        write(ctx, "  {s}{s}\n", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{verb})), ctx.style(.dim, line) });
     }
     ctx.failure = null;
     return .ok;

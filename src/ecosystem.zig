@@ -23,6 +23,8 @@ pub const Request = struct {
     release: bool = false,
     /// Which program to run when a project has several.
     bin: ?[]const u8 = null,
+    /// Part of a run over the whole repository, see `combine`.
+    everything: bool = false,
 };
 
 /// A tool the project needs, and the version it asks for.
@@ -51,7 +53,12 @@ pub fn needs(ctx: *Context, project: Project) Error![]const Need {
         const pin = try pinned(ctx, project.dir, name) orelse continue;
         // grynz.toml has the last word; the other files only fill gaps.
         if (need.requirement != null and !pin.final) continue;
-        need.* = .{ .tool = need.tool, .requirement = pin.requirement, .source = pin.source };
+        need.* = .{
+            .tool = need.tool,
+            .requirement = pin.requirement,
+            .source = pin.source,
+            .fetches_itself = if (pin.final) null else need.fetches_itself,
+        };
     }
     return list;
 }
@@ -299,6 +306,8 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
         return ctx.fail(ctx.failure.?.code, "{s}", .{message});
     }
 
+    if (try combine(ctx, request, usable.items)) |plan| return .{ .project = null, .plan = plan };
+
     var w: std.Io.Writer.Allocating = .init(ctx.arena);
     for (usable.items) |c| w.writer.print("\n  grynz {s} --as {s: <8} {s}", .{
         verb, c.project.?.ecosystem.id, try plans.display(ctx.arena, c.plan.steps[c.plan.steps.len - 1]),
@@ -306,6 +315,27 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
     return ctx.fail(Exit.usage, "{s} has more than one project type. Choose one:{s}\n  To make it permanent, set  ecosystem = \"...\"  under [project.\"{s}\"] in grynz.toml.", .{
         found[0].dir, w.written(), try relative(ctx, ctx.config.root orelse found[0].dir, found[0].dir),
     });
+}
+
+/// Two ways of building the same thing, so doing both would be wrong.
+const rivals = [_][2][]const u8{ .{ "maven", "gradle" }, .{ "zig", "cmake" } };
+
+/// A directory with, say, Cargo.toml and package.json needs the dependencies of
+/// both, and "everything" means both too. Null when only the user can decide.
+fn combine(ctx: *Context, request: Request, choices: []const Choice) !?Plan {
+    if (request.action == .run or request.args.len > 0) return null;
+    if (request.action != .deps and !request.everything) return null;
+    var steps: std.ArrayList(Step) = .empty;
+    var reasons: std.ArrayList([]const u8) = .empty;
+    for (choices) |c| {
+        for (choices) |other| for (rivals) |pair| {
+            if (std.mem.eql(u8, c.project.?.ecosystem.id, pair[0]) and std.mem.eql(u8, other.project.?.ecosystem.id, pair[1])) return null;
+        };
+        if (c.plan.scratch != null) return null;
+        try steps.appendSlice(ctx.arena, c.plan.steps);
+        try reasons.append(ctx.arena, c.plan.reason);
+    }
+    return .{ .steps = steps.items, .reason = try std.mem.join(ctx.arena, "; ", reasons.items), .managed = ctx.managed };
 }
 
 fn manifestNames(ctx: *Context) ![]const u8 {

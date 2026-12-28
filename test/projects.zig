@@ -78,6 +78,45 @@ test "several project types in one directory" {
     try s.expect(&.{"build"}, 0, "fake: [build]");
 }
 
+test "mixed directories: dependencies of all, and everything with --all" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("Cargo.toml", "[package]\nname='a'\n");
+    try s.write("package.json", "{\"scripts\":{\"build\":\"x\"}}");
+    for ([_][]const []const u8{ &.{"deps"}, &.{ "build", "--all" } }, [_][2][]const u8{ .{ "[fetch]", "[install]" }, .{ "[build]", "[run] [build]" } }) |argv, wanted| {
+        const result = try s.run(argv);
+        try testing.expectEqual(0, result.code);
+        for (wanted) |text| _ = try position(result.out, text);
+    }
+    try s.expect(&.{}, 0, "(--as cargo)");
+    // Two builds of the same program are still a choice for the user.
+    try s.write("sub/pom.xml", "");
+    try s.write("sub/build.gradle", "");
+    try s.expect(&.{ "build", "--all" }, 2, "grynz build --as gradle");
+}
+
+test "samples, loops and unusual files do not get in the way" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "[project.a]\noutputs = ['dist']\n[project.c]\noutputs = ['dist']\n");
+    try s.write("a/go.mod", "module x/a\nrequire x/b v0.0.0\nreplace x/b => ../b\n");
+    try s.write("b/go.mod", "module x/b\nrequire x/a v0.0.0\nreplace x/a => ../a\n");
+    try s.write("c/package.json", "\xEF\xBB\xBF{\"name\":\"c\",\"scripts\":{\"build\":\"x\"}}");
+    try s.write("d/package.json", "{ not json");
+    try s.write("a/fixtures/broken/package.json", "{");
+    const graph = try s.run(&.{"graph"});
+    try testing.expectEqual(0, graph.code);
+    _ = try position(graph.err, "ignoring the dependencies of d");
+    try testing.expect(std.mem.indexOf(u8, graph.out, "fixtures") == null);
+    try s.expect(&.{"doctor"}, 0, "skipping d:");
+    // A loop makes the order arbitrary and caching unsafe, but it still builds.
+    try s.env.put("FAKE_WRITE", "dist/x");
+    for (0..2) |_| try s.expect(&.{ "build", "--all", "a" }, 0, "part of a dependency loop");
+    try s.expect(&.{ "build", "--all", "c" }, 0, "1 ok");
+    try s.expect(&.{ "build", "--all", "c" }, 0, "1 cached");
+}
+
 test "[commands] replaces detection" {
     const s = try Sandbox.init();
     defer s.deinit();

@@ -34,7 +34,7 @@ fn manifest(ctx: *Context, dir: []const u8) Error!std.json.Value {
         ctx.fail(Exit.failure, "{s}{c}package.json is not valid JSON", .{ dir, std.fs.path.sep });
 }
 
-const Found = struct { manager: Manager, locked: bool };
+const Found = struct { manager: Manager, locked: bool, pinned: bool = false };
 
 /// packageManager wins, then the lockfile. In a workspace both usually sit in a
 /// parent directory.
@@ -55,7 +55,7 @@ fn packageManager(ctx: *Context, start: []const u8) Error!Found {
         }
         if (toml.string(doc, &.{"packageManager"})) |text| {
             const name = text[0 .. std.mem.indexOfScalar(u8, text, '@') orelse text.len];
-            if (std.meta.stringToEnum(Manager, name)) |m| return .{ .manager = m, .locked = lock != null };
+            if (std.meta.stringToEnum(Manager, name)) |m| return .{ .manager = m, .locked = lock != null, .pinned = true };
         }
         if (conflict) |other| return ctx.fail(
             Exit.usage,
@@ -146,6 +146,8 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
         manager.requirement = v;
         manager.source = "package.json engines";
     }
+    // Corepack, and pnpm and Yarn themselves, switch to the version named there.
+    if (pm.pinned and pm.manager != .npm) manager.fetches_itself = "*";
     try list.append(ctx.arena, manager);
     return list.items;
 }
