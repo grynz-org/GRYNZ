@@ -100,6 +100,25 @@ A `Makefile` or `justfile` often sits beside one of the others. Then it fills ga
 
 When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Where both are needed, as with the dependencies of a Rust and Node.js project, it does both. Not every command exists everywhere: PHP, for example, needs no building.
 
+### Building for another system
+
+```sh
+grynz build --target linux
+grynz build --target windows-arm64 hello.c
+```
+
+`--target` takes `linux`, `macos` or `windows`, with `-x64` or `-arm64` after it when the processor differs from yours. GRYNZ tells the compiler in its own terms:
+
+| Language | How | Needs |
+| --- | --- | --- |
+| Go | `GOOS` and `GOARCH` | nothing more; code that uses cgo needs a C compiler for that system |
+| Zig | `-target`, or `-Dtarget` when `build.zig` offers it | nothing more |
+| C and C++, also with CMake | Zig's C compiler | Zig. Libraries the program uses must exist for that system |
+| Rust | `--target` | `rustup target add ...` once; the error names it. macOS programs can only be built on a Mac |
+| C# and other .NET projects | `--runtime` | nothing more; one project at a time, not a solution |
+
+Linux programs from Zig, C, C++ and Rust are static and use musl, so they do not depend on the distribution. CMake projects go to a directory per target, such as `build/linux-x64`.
+
 ### Linting, formatting and cleaning
 
 GRYNZ uses what the project has set up, and does not pick a linter or formatter for you.
@@ -242,6 +261,7 @@ src/
   ecosystems/                  one file per project type
   plan.zig, process.zig        what to run, and running it
   scaffold.zig                 starting a project
+  target.zig                   the systems --target can build for
   workspace.zig, cache.zig     --all and the build cache
   toolchain.zig, doctor.zig    installing and checking tools
   setup.zig                    preparing a cloned repository
