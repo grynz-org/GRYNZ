@@ -16,6 +16,8 @@ pub const Request = struct {
     path: []const u8,
     dir: []const u8,
     name: []const u8,
+    /// Whether `dir` is there already, and empty.
+    exists: bool,
     args: []const []const u8,
 };
 
@@ -69,7 +71,7 @@ pub fn plan(ctx: *Context, kind: *const Kind, path: []const u8, args: []const []
         if (!ctx.isDir(dir)) return ctx.fail(Exit.usage, "{s} already exists and is a file", .{path});
         if (inside.files.len + inside.dirs.len > 0) return ctx.fail(Exit.usage, "{s} already exists and is not empty, so nothing was changed", .{path});
     }
-    var made = try kind.make(ctx, .{ .path = path, .dir = dir, .name = name, .args = args });
+    var made = try kind.make(ctx, .{ .path = path, .dir = dir, .name = name, .exists = ctx.exists(dir), .args = args });
     if (made.steps.len == 0 and args.len > 0) return ctx.fail(Exit.usage, "GRYNZ writes a new {s} project itself, so there is no tool to give arguments to", .{kind.names[0]});
     if (made.reason.len == 0) made.reason = kind.about;
     return made;
@@ -103,7 +105,7 @@ fn files(ctx: *Context, r: Request, comptime templates: []const struct { []const
 }
 
 fn rust(ctx: *Context, r: Request) Error!Plan {
-    return .{ .steps = try steps(ctx, try command(ctx, r, &tools.cargo, false, &.{ "new", r.path })) };
+    return .{ .steps = try steps(ctx, try command(ctx, r, &tools.cargo, false, &.{ if (r.exists) "init" else "new", r.path })) };
 }
 
 fn csharp(ctx: *Context, r: Request) Error!Plan {
@@ -131,7 +133,8 @@ fn atom(ctx: *Context, r: Request) ![]const u8 {
 }
 
 fn elixir(ctx: *Context, r: Request) Error!Plan {
-    return .{ .steps = try steps(ctx, try command(ctx, r, &tools.mix, false, &.{ "new", r.path, "--app", try atom(ctx, r) })) };
+    // Mix asks before using an existing directory, unless it is started there.
+    return .{ .steps = try steps(ctx, try command(ctx, r, &tools.mix, r.exists, &.{ "new", if (r.exists) "." else r.path, "--app", try atom(ctx, r) })) };
 }
 
 fn erlang(ctx: *Context, r: Request) Error!Plan {

@@ -194,7 +194,10 @@ fn create(ctx: *Context, options: cli.Options) Error!Status {
     const plan = try scaffold.plan(ctx, kind, path, options.args);
     const status = try execute(ctx, plan, options, true);
     if (!status.success() or options.dry_run or options.quiet) return status;
-    write(ctx, "{s}  Next:  cd {s}  and  grynz {s}\n", .{ ctx.style(.green, try ctx.print("Created {s}.", .{path})), path, kind.next });
+    const dir = try ctx.absolute(path);
+    const quote: []const u8 = if (std.mem.indexOfScalar(u8, path, ' ') != null) "\"" else "";
+    const enter = if (std.mem.eql(u8, dir, ctx.cwd)) "" else try ctx.print("cd {s}{s}{s}  and  ", .{ quote, path, quote });
+    write(ctx, "{s}  Next:  {s}grynz {s}\n", .{ ctx.style(.green, try ctx.print("Created {s}.", .{std.fs.path.basename(dir)})), enter, kind.next });
     return .ok;
 }
 

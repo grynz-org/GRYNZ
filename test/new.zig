@@ -40,6 +40,13 @@ test "a new project can be run, and nothing is overwritten" {
     try s.expect(&.{ "new", "rust", "sub" }, 2, "is not empty, so nothing was changed");
     try s.expect(&.{ "new", "java", "j" }, 0, "Created j.");
     try s.expect(&.{ "run", "j" }, 0, "fake: [--quiet] [compile] [exec:java]");
+    // Generators differ in what they accept as an empty directory.
+    for ([_][]const u8{ "e1", "e2", "a b" }) |dir| try s.tmp.dir.createDirPath(testing.io, dir);
+    try s.expect(&.{ "new", "rust", "e1" }, 0, "fake: [init] [e1]\n");
+    try s.expect(&.{ "new", "elixir", "e2" }, 0, "fake: [new] [.] [--app] [e2]\n");
+    try s.expect(&.{ "new", "c", "a b/x" }, 0, "Created x.  Next:  cd \"a b/x\"  and  grynz run");
+    const here = try s.runIn("a b", &.{ "new", "c", "../e1" });
+    try testing.expectEqual(0, here.code);
     // A failing generator must not be reported as a success.
     try s.env.put("FAKE_EXIT", "3");
     const result = try s.run(&.{ "new", "rust", "x" });
