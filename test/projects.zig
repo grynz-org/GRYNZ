@@ -31,6 +31,7 @@ const cases = [_]Case{
     .{ .files = &.{.{ "CMakeLists.txt", "" }}, .action = "test", .want = "fake: [--test-dir] [build] [-C] [Debug]" },
     .{ .files = &.{.{ "pom.xml", "spring-boot-maven-plugin" }}, .action = "run", .want = "fake: [spring-boot:run]" },
     .{ .files = &.{.{ "build.gradle.kts", "plugins { application }" }}, .action = "run", .args = &.{ "--", "a b" }, .want = "fake: [run] [--args='a b']" },
+    .{ .files = &.{.{ "build.gradle", "id 'application'" }}, .action = "run", .args = &.{ "--", "it's" }, .want = "fake: [run] [--args=\"it's\"]" },
     .{ .files = &.{.{ "mix.exs", "{:phoenix, \"~> 1.7\"}" }}, .action = "run", .want = "fake: [phx.server]" },
     .{ .files = &.{.{ "rebar.config", "" }}, .action = "test", .want = "fake: [eunit]" },
     .{ .files = &.{.{ "mix.exs", "" }}, .action = "build", .args = &.{"-r"}, .want = "fake: [compile]" },
