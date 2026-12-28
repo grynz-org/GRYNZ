@@ -1,0 +1,30 @@
+//! Stands in for every compiler in the integration tests. It reports how it was
+//! called and exits with the status the test asked for.
+
+const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var buffer: [1024]u8 = undefined;
+    var out = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, arena);
+    _ = it.next();
+    const env = init.environ_map;
+    try out.interface.writeAll("fake:");
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--version")) {
+            try out.interface.print(" version {s}\n", .{env.get("FAKE_VERSION") orelse "1.2.3"});
+            return out.interface.flush();
+        }
+        try out.interface.print(" [{s}]", .{arg});
+    }
+    if (env.get("FAKE_ENV")) |name| try out.interface.print(" {s}={s}", .{ name, env.get(name) orelse "(unset)" });
+    try out.interface.writeAll("\n");
+    // Lets cache tests see whether the tool really ran and what it produced.
+    if (env.get("FAKE_WRITE")) |path| {
+        if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(init.io, dir);
+        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = env.get("FAKE_DATA") orelse "output" });
+    }
+    try out.interface.flush();
+    if (env.get("FAKE_EXIT")) |code| std.process.exit(try std.fmt.parseInt(u8, code, 10));
+}
