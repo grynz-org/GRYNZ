@@ -488,6 +488,10 @@ pub fn duration(ctx: *Context, millis: i64) []const u8 {
 pub fn runAll(ctx: *Context, w: Workspace, tasks: []Task, options: RunOptions) Error!Status {
     const start = std.Io.Timestamp.now(ctx.io, .awake);
     var runner: Runner = .{ .ctx = ctx, .w = w, .tasks = tasks, .options = options };
+    // The caller may have ruled some out already.
+    for (tasks) |task| if (task.state == .skipped) {
+        runner.finished += 1;
+    };
     // Most build tools are parallel themselves, so stay well below the CPU count.
     const cpus = std.Thread.getCpuCount() catch 4;
     const jobs = @min(tasks.len, @min(options.jobs orelse @max(2, cpus / 4), 64));

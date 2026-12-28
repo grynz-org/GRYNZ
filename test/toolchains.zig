@@ -129,7 +129,12 @@ test "doctor and setup agree on what is wrong" {
     try testing.expect(std.mem.indexOf(u8, plan.out, "\na: ") != null);
     // Limited to one healthy project, there is nothing to install.
     try s.expect(&.{ "setup", "a" }, 0, "deps: 1 ok");
-    try s.expect(&.{ "setup", "ex" }, 127, "install the tools above");
+    try s.expect(&.{ "setup", "ex" }, 127, "some tools are missing");
+    // What can be done is done, even though Elixir is missing.
+    const partial = try s.run(&.{ "setup", "a", "ex" });
+    try testing.expectEqual(127, partial.code);
+    try testing.expect(std.mem.indexOf(u8, partial.out, "ok a ") != null);
+    try testing.expect(std.mem.indexOf(u8, partial.out, "skipped ex") != null);
 }
 
 test "toolchain list and remove" {

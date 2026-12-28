@@ -126,9 +126,6 @@ pub fn run(ctx: *Context, w: workspace.Workspace, options: workspace.RunOptions,
             ctx.out.print("{s} {s}: {s}\n", .{ ctx.style(.yellow, "by hand"), w.nodes[problem.node].id, line }) catch {};
         }
     }
-    if (missing and !dry_run)
-        return ctx.fail(Exit.tool_missing, "install the tools above, then run 'grynz setup' again", .{});
-
     const tasks = try workspace.schedule(ctx, w, options);
     if (dry_run) {
         for (tasks) |task| for (task.plan.steps) |step| {
@@ -136,8 +133,17 @@ pub fn run(ctx: *Context, w: workspace.Workspace, options: workspace.RunOptions,
         };
         return .ok;
     }
-    for (tasks) |task| try process.check(ctx, task.plan);
-    const status = if (tasks.len > 0) try workspace.runAll(ctx, w, tasks, options) else process.Status.ok;
+    // One missing tool, say for a mobile app in a corner of the repository, is
+    // no reason to leave everything else undone.
+    var ready: usize = 0;
+    for (tasks) |*task| {
+        const complete = for (task.plan.steps) |step| {
+            if (!step.tool.found) break false;
+        } else true;
+        if (complete) ready += 1 else task.state = .skipped;
+    }
+    const status = if (ready > 0) try workspace.runAll(ctx, w, tasks, options) else process.Status.ok;
+    if (missing) return ctx.fail(Exit.tool_missing, "some tools are missing. Install the ones listed above, then run 'grynz setup' again", .{});
     if (status.success()) ctx.out.print("{s}\n", .{ctx.style(.green, "Ready. 'grynz' shows what you can run.")}) catch {};
     return status;
 }
