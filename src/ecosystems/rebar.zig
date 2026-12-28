@@ -19,6 +19,12 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .@"test" => &.{"eunit"},
         .deps => &.{"get-deps"},
         .run => &.{"shell"},
+        .clean => &.{"clean"},
+        .fmt => if (eco.contains(try ctx.readIn(r.dir, "rebar.config"), "erlfmt"))
+            (if (r.check) &.{ "fmt", "--check" } else &.{ "fmt", "--write" })
+        else
+            return ctx.inapplicable("rebar.config does not set up a formatter (erlfmt)", .{}),
+        .lint => if (eco.contains(try ctx.readIn(r.dir, "rebar.config"), "rebar3_lint")) &.{"lint"} else return ctx.inapplicable("rebar.config does not set up a linter (rebar3_lint)", .{}),
     };
     return eco.single(ctx, r, &tools.rebar3, &.{ task, r.args }, "rebar.config");
 }

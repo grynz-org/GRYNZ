@@ -72,12 +72,51 @@ pub fn run(ctx: *Context, plan: Plan) Error!Status {
         std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|
             return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
     }
+    var result: Status = .ok;
     for (plan.steps) |step| {
-        var child = try spawn(ctx, step, .{});
-        const status = try wait(ctx, &child);
-        if (!status.success()) return status;
+        const status = if (step.must_be_silent) try runSilent(ctx, step, .stdout()) else status: {
+            var child = try spawn(ctx, step, .{});
+            break :status try wait(ctx, &child);
+        };
+        if (status.success()) continue;
+        if (result.success()) result = status;
+        if (!plan.keep_going) return result;
     }
-    return .ok;
+    if (result.success()) try removeOutputs(ctx, plan, .stdout());
+    return result;
+}
+
+/// Runs a step whose output, if there is any, means it failed.
+fn runSilent(ctx: *Context, step: Step, out: std.Io.File) Error!Status {
+    ctx.out.flush() catch {};
+    const result = std.process.run(ctx.arena, ctx.io, .{
+        .argv = try step.argv(ctx.arena),
+        .cwd = if (step.cwd) |dir| .{ .path = dir } else .inherit,
+        .environ_map = try environment(ctx, step.env, &.{}),
+        .stdout_limit = .limited(64 << 20),
+        .stderr_limit = .limited(64 << 20),
+    }) catch |err| return ctx.fail(Exit.cannot_execute, "could not run '{s}': {t}", .{ step.tool.label, err });
+    out.writeStreamingAll(ctx.io, result.stdout) catch {};
+    out.writeStreamingAll(ctx.io, result.stderr) catch {};
+    if (!result.term.success()) return .{ .code = switch (result.term) {
+        .exited => |code| code,
+        else => 1,
+    } };
+    return .{ .code = if (result.stdout.len + result.stderr.len > 0) 1 else 0 };
+}
+
+/// Deletes `plan.remove`. Files that git tracks are somebody's work, whatever
+/// the configuration says, so those are never deleted.
+fn removeOutputs(ctx: *Context, plan: Plan, out: std.Io.File) Error!void {
+    for (plan.remove) |path| {
+        if (try @import("changes.zig").isTracked(ctx, path))
+            return ctx.fail(Exit.failure, "{s} contains files tracked by git, so it was not deleted", .{path});
+    }
+    for (plan.remove) |path| {
+        std.Io.Dir.cwd().deleteTree(ctx.io, path) catch |err|
+            return ctx.fail(Exit.failure, "cannot delete {s}: {t}. Is something in it still running?", .{ path, err });
+        out.writeStreamingAll(ctx.io, try ctx.print("deleted {s}\n", .{path})) catch {};
+    }
 }
 
 /// Creates a file for `spawnLogged`. On Windows it is append-only, so writers
@@ -140,12 +179,18 @@ pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
         .{ .name = "FORCE_COLOR", .value = "1" },
         .{ .name = "CARGO_TERM_COLOR", .value = "always" },
     } else &.{};
+    var result: Status = .ok;
     for (plan.steps) |step| {
-        var child = try spawnLogged(ctx, step, log, color);
-        const status = try wait(ctx, &child);
-        if (!status.success()) return status;
+        const status = if (step.must_be_silent) try runSilent(ctx, step, log) else status: {
+            var child = try spawnLogged(ctx, step, log, color);
+            break :status try wait(ctx, &child);
+        };
+        if (status.success()) continue;
+        if (result.success()) result = status;
+        if (!plan.keep_going) return result;
     }
-    return .ok;
+    if (result.success()) try removeOutputs(ctx, plan, log);
+    return result;
 }
 
 pub const SpawnOptions = struct {

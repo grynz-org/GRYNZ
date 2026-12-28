@@ -79,6 +79,9 @@ test {
     _ = @import("languages/java.zig");
     _ = @import("ecosystems/go.zig");
     _ = @import("ecosystems/mix.zig");
+    _ = @import("ecosystems/maven.zig");
+    _ = @import("ecosystems/node.zig");
+    _ = @import("changes.zig");
     _ = @import("ecosystems/gradle.zig");
     _ = @import("ecosystems/zig.zig");
 }

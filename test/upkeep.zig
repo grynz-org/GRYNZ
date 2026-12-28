@@ -1,0 +1,165 @@
+//! lint, fmt and clean.
+
+const std = @import("std");
+const paths = @import("paths");
+const Sandbox = @import("harness.zig").Sandbox;
+const testing = std.testing;
+const io = testing.io;
+
+const all_tools = [_][]const u8{ "cargo", "go", "gofmt", "golangci-lint", "npm", "pnpm", "uv", "poetry", "python", "zig", "cmake", "mvn", "gradle", "mix", "rebar3", "java", "javac", "cxx", "node" };
+
+const Case = struct { files: []const [2][]const u8, argv: []const []const u8, want: []const u8, code: u8 = 0 };
+
+const cases = [_]Case{
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{"fmt"}, .want = "fake: [fmt]\n" },
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [fmt] [--check]" },
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "lint", "--", "--fix" }, .want = "fake: [clippy] [--all-targets] [--fix]" },
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{"clean"}, .want = "fake: [clean]" },
+    .{ .files = &.{.{ "go.mod", "module a\n" }}, .argv = &.{"lint"}, .want = "fake: [vet] [./...]" },
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ ".golangci.yml", "" } }, .argv = &.{"lint"}, .want = "fake: [run]" },
+    // The fake tool prints something, which for gofmt -l means a finding.
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ "a.go", "" }, .{ "in/b.go", "" }, .{ "vendor/c.go", "" }, .{ "sub/go.mod", "" } }, .argv = &.{ "fmt", "--check" }, .want = "fake: [-l] [a.go] [in]\n", .code = 1 },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"format\":\"prettier --check .\",\"format:fix\":\"prettier -w .\"}}" }}, .argv = &.{"fmt"}, .want = "[run] [format:fix]" },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"format\":\"prettier --check .\",\"format:fix\":\"prettier -w .\"}}" }}, .argv = &.{ "fmt", "--check" }, .want = "[run] [format]" },
+    // Only a writing script: --check must not run it.
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"format\":\"mine --write\"}}" }}, .argv = &.{ "fmt", "--check" }, .want = "changes files, and there is none that only checks", .code = 2 },
+    .{ .files = &.{.{ "package.json", "{\"devDependencies\":{\"prettier\":\"3\"}}" }}, .argv = &.{"fmt"}, .want = "To install: grynz deps", .code = 127 },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"x\"},\"devDependencies\":{\"eslint\":\"9\"}}" }}, .argv = &.{"lint"}, .want = "[run] [lint]" },
+    .{ .files = &.{ .{ "pyproject.toml", "[tool.ruff]\n[tool.uv]\n" }, .{ "uv.lock", "name = \"ruff\"\n" } }, .argv = &.{"lint"}, .want = "fake: [run] [ruff] [check] [.]" },
+    .{ .files = &.{ .{ "pyproject.toml", "[tool.ruff]\n[tool.uv]\n" }, .{ "uv.lock", "" } }, .argv = &.{ "fmt", "--check" }, .want = "fake: [tool] [run] [ruff] [format] [--check] [.]" },
+    .{ .files = &.{ .{ "pyproject.toml", "[tool.ruff]\n[tool.black]\n" }, .{ "poetry.lock", "" } }, .argv = &.{"fmt"}, .want = "fake: [run] [black] [.]" },
+    .{ .files = &.{.{ "pyproject.toml", "" }}, .argv = &.{"lint"}, .want = "sets up no linter", .code = 2 },
+    .{ .files = &.{.{ "build.zig", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [fmt] [--check] [.]" },
+    .{ .files = &.{.{ "build.zig", "" }}, .argv = &.{"clean"}, .want = "already clean" },
+    .{ .files = &.{.{ "CMakeLists.txt", "" }}, .argv = &.{"lint"}, .want = "no linter", .code = 2 },
+    .{ .files = &.{.{ "pom.xml", "spotless-maven-plugin" }}, .argv = &.{"fmt"}, .want = "fake: [spotless:apply]" },
+    .{ .files = &.{.{ "build.gradle", "alias(libs.plugins.detekt)" }}, .argv = &.{"lint"}, .want = "fake: [detekt]" },
+    .{ .files = &.{.{ "build.gradle", "spotless { kotlin { ktlint() } }" }}, .argv = &.{"lint"}, .want = "sets up a linter", .code = 2 },
+    .{ .files = &.{.{ "mix.exs", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format] [--check-formatted]" },
+    .{ .files = &.{.{ "rebar.config", "{project_plugins, [erlfmt]}." }}, .argv = &.{"fmt"}, .want = "fake: [fmt] [--write]" },
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "lint", "--check" }, .want = "--check does not apply", .code = 2 },
+};
+
+test "lint, fmt and clean use the project's own tools" {
+    for (cases) |case| {
+        const s = try Sandbox.init();
+        defer s.deinit();
+        try s.fakeTools(&all_tools, "");
+        for (case.files) |f| try s.write(f[0], f[1]);
+        try s.expect(case.argv, case.code, case.want);
+    }
+}
+
+test "custom fmt commands need their own check" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.write("Cargo.toml", "");
+    try s.fakeTools(&all_tools, "[commands]\nfmt = 'go mine'\n");
+    try s.expect(&.{ "fmt", "-n" }, 0, "go mine");
+    try s.expect(&.{ "fmt", "--check" }, 2, "fmt-check");
+    try s.fakeTools(&all_tools, "[commands]\nfmt = 'go mine'\nfmt-check = 'go look'\n");
+    try s.expect(&.{ "fmt", "--check", "-n" }, 0, "go look");
+}
+
+test "mixed directories: every linter reports" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("Cargo.toml", "");
+    try s.write("package.json", "{\"scripts\":{\"lint\":\"x\"}}");
+    try s.env.put("FAKE_EXIT", "4");
+    const result = try s.run(&.{"lint"});
+    try testing.expectEqual(4, result.code);
+    try has(result.out, "[clippy]");
+    try has(result.out, "[run] [lint]");
+}
+
+fn has(text: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, text, needle) != null) return;
+    std.debug.print("missing '{s}' in:\n{s}\n", .{ needle, text });
+    return error.TextNotFound;
+}
+
+/// A real repository, independent of the settings of whoever runs the tests.
+fn git(s: *Sandbox, args: []const []const u8) !void {
+    const a = s.arena.allocator();
+    const result = try std.process.run(a, io, .{
+        .argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" }, args }),
+        .cwd = .{ .path = s.root },
+        .environ_map = &s.env,
+    });
+    if (!result.term.success()) {
+        std.debug.print("git {s}: {s}\n", .{ args[0], result.stderr });
+        return error.GitFailed;
+    }
+}
+
+fn start(s: *Sandbox) !void {
+    try s.env.put("GIT_CONFIG_GLOBAL", if (@import("builtin").os.tag == .windows) "NUL" else "/dev/null");
+    try s.env.put("GIT_CONFIG_NOSYSTEM", "1");
+    // The harness only fakes .git.
+    try s.tmp.dir.deleteTree(io, ".git");
+    try git(s, &.{ "init", "-q", "-b", "main" });
+    try s.write(".gitignore", ".home\ndist\nzig-out\n");
+}
+
+fn commit(s: *Sandbox) !void {
+    try git(s, &.{ "add", "-A" });
+    try git(s, &.{ "commit", "-q", "-m", "x" });
+}
+
+test "clean deletes build output and nothing that git tracks" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "[project.web]\noutputs = ['dist', 'kept']\n");
+    try start(s);
+    try s.write("tool/build.zig", "");
+    try s.write("tool/zig-out/bin/x", "");
+    try s.write("tool/src/main.zig", "");
+    try s.write("web/package.json", "{}");
+    try s.write("web/dist/a.js", "");
+    try s.write("web/kept/precious.txt", "");
+    try commit(s);
+
+    try s.expect(&.{ "clean", "tool", "-n" }, 0, "delete ");
+    try testing.expect(s.exists("tool/zig-out/bin/x"));
+    try s.expect(&.{ "clean", "tool" }, 0, "deleted ");
+    try testing.expect(!s.exists("tool/zig-out"));
+    try testing.expect(s.exists("tool/src/main.zig"));
+
+    // One tracked output stops the whole deletion before it starts.
+    try s.expect(&.{ "clean", "web" }, 1, "tracked by git");
+    try testing.expect(s.exists("web/kept/precious.txt"));
+    try testing.expect(s.exists("web/dist/a.js"));
+
+    try s.fakeTools(&all_tools, "[project.web]\noutputs = ['dist']\n");
+    try s.expect(&.{ "clean", "--all" }, 0, "deleted ");
+    try testing.expect(!s.exists("web/dist"));
+    try testing.expect(s.exists("web/kept/precious.txt"));
+
+    try s.fakeTools(&all_tools, "[project.web]\noutputs = ['../tool']\n");
+    try s.expect(&.{ "clean", "web" }, 2, "must be a path inside that project");
+    try testing.expect(s.exists("tool/src/main.zig"));
+}
+
+test "clean stays inside the project when links lead out of it" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "[project.web]\noutputs = ['link/sub']\n");
+    try s.write("web/package.json", "{}");
+    try s.write("outside/sub/precious.txt", "");
+    try s.write("tool/build.zig", "");
+    // Creating links needs special rights on Windows; junctions do not.
+    for ([_][]const u8{ "web/link", "tool/zig-out" }) |name| {
+        if (@import("builtin").os.tag == .windows) {
+            const a = s.arena.allocator();
+            const link = try std.mem.replaceOwned(u8, a, name, "/", "\\");
+            const made = try std.process.run(a, io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", link, "outside" }, .cwd = .{ .path = s.root } });
+            try testing.expect(made.term.success());
+        } else try s.tmp.dir.symLink(io, "../outside", name, .{});
+    }
+    try s.expect(&.{ "clean", "web" }, 2, "leads outside that project");
+    try s.expect(&.{ "clean", "tool" }, 0, "deleted ");
+    try testing.expect(!s.exists("tool/zig-out"));
+    try testing.expect(s.exists("outside/sub/precious.txt"));
+}

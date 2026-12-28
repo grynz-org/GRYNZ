@@ -28,6 +28,13 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             const check = try eco.step(ctx, r, &tools.ctest, &.{ try ctx.arena.dupe([]const u8, &.{ "--test-dir", "build", "-C", mode, "--output-on-failure" }), r.args });
             return .{ .steps = try ctx.arena.dupe(Step, &.{ configure, compile, check }), .reason = "CMakeLists.txt; CTest runs what was built" };
         },
+        .fmt => return ctx.inapplicable("CMake does not know how this project formats its code", .{}),
+        .lint => return ctx.inapplicable("CMake has no linter of its own", .{}),
+        .clean => {
+            // Only a directory that CMake set up, not any directory of that name.
+            const made = try ctx.existsIn(r.dir, "build/CMakeCache.txt");
+            return .{ .steps = &.{}, .reason = "the directory 'grynz build' uses", .remove = if (made) try eco.existing(ctx, r.dir, &.{"build"}) else &.{} };
+        },
         .run => return ctx.inapplicable("CMake does not record which program to run. Build it and start it from build/, or set  run = \"...\"  under [commands] in grynz.toml", .{}),
         .deps => return ctx.inapplicable("CMake has no standard way to install dependencies", .{}),
     }

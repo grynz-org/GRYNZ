@@ -24,6 +24,8 @@ pub const Node = struct {
     /// Some dependency is missing from `deps`, here or further down, because it
     /// would close a loop. Such a project cannot be cached safely.
     loose: bool = false,
+    /// The dependencies left out that way.
+    dropped: []const usize = &.{},
 };
 
 pub const Workspace = struct {
@@ -190,16 +192,19 @@ fn visit(ctx: *Context, w: Workspace, state: []State, path: *std.ArrayList(usize
     state[i] = .active;
     try path.append(ctx.arena, i);
     var kept: std.ArrayList(usize) = .empty;
+    var dropped: std.ArrayList(usize) = .empty;
     for (w.nodes[i].deps) |j| {
         if (state[j] == .active) {
             try rejectDeclared(ctx, w, path.items[std.mem.indexOfScalar(usize, path.items, j).?..]);
             w.nodes[i].loose = true;
+            try dropped.append(ctx.arena, j);
             continue;
         }
         if (state[j] == .new) try visit(ctx, w, state, path, j);
         try kept.append(ctx.arena, j);
     }
     w.nodes[i].deps = kept.items;
+    w.nodes[i].dropped = dropped.items;
     _ = path.pop();
     state[i] = .done;
 }
@@ -219,8 +224,9 @@ pub const RunOptions = struct {
     action: eco.Action,
     release: bool = false,
     args: []const []const u8 = &.{},
-    /// Project paths to limit the run to, together with what they depend on.
+    /// Project paths to limit the run to.
     only: []const []const u8 = &.{},
+    check: bool = false,
     jobs: ?usize = null,
     keep_going: bool = false,
     use_cache: bool = true,
@@ -236,23 +242,32 @@ pub const Task = struct {
     key: ?cache.Key = null,
 };
 
-/// Marks the projects named in `only` and everything they depend on; all of
-/// them when nothing is named.
-pub fn selection(ctx: *Context, w: Workspace, only: []const []const u8) Error![]const bool {
+/// Marks the projects to handle: the ones asked for, plus the ones that have to
+/// be done first.
+pub fn selection(ctx: *Context, w: Workspace, options: RunOptions) Error![]const bool {
     const wanted = try ctx.arena.alloc(bool, w.nodes.len);
-    @memset(wanted, only.len == 0);
-    for (only) |name| {
+    @memset(wanted, options.only.len == 0);
+    for (options.only) |name| {
         const id = try eco.relative(ctx, w.root, try ctx.absolute(name));
         const i = w.find(id) orelse w.find(name) orelse return ctx.fail(Exit.usage, "'{s}' is not a project in this repository. See 'grynz graph'.", .{name});
-        mark(w, wanted, i);
+        wanted[i] = true;
     }
+    if (options.action.ordered()) {
+        const asked = try ctx.arena.dupe(bool, wanted);
+        for (asked, 0..) |yes, i| if (yes) for (w.nodes[i].deps) |j| mark(w, wanted, j);
+    }
+    // One install at a workspace root serves its members, and two at the same
+    // time would get in each other's way.
+    if (options.action == .deps) for (0..w.nodes.len) |i| if (wanted[i]) {
+        if (try coveredBy(ctx, w, i, .deps, null)) |j| wanted[j] = true;
+    };
     return wanted;
 }
 
 /// Plans every task before anything starts, in an order where dependencies come
 /// first. Projects that cannot do the action are left out.
 pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
-    const wanted = try selection(ctx, w, options.only);
+    const wanted = try selection(ctx, w, options);
 
     var order: std.ArrayList(usize) = .empty;
     const seen = try ctx.arena.alloc(bool, w.nodes.len);
@@ -264,13 +279,16 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
     var tasks: std.ArrayList(Task) = .empty;
     for (order.items) |i| {
         const node = w.nodes[i];
-        if (try covered(ctx, w, i, options.action)) continue;
+        // Visiting in order also passes through unwanted dependencies.
+        if (!wanted[i]) continue;
+        if (try coveredBy(ctx, w, i, options.action, wanted) != null) continue;
         const choice = eco.choose(ctx, node.dir, .{
             .action = options.action,
             .dir = node.dir,
             .args = options.args,
             .release = options.release and releases(node),
             .everything = true,
+            .check = options.check,
         }, null) catch |err| {
             if (err == error.Reported and ctx.failure.?.inapplicable) {
                 ctx.failure = null;
@@ -282,12 +300,12 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
         try tasks.append(ctx.arena, .{ .node = i, .plan = choice.plan });
     }
     // A project left out still passes its own dependencies on.
-    for (tasks.items) |*task| {
+    if (options.action.ordered()) for (tasks.items) |*task| {
         var deps: std.ArrayList(usize) = .empty;
         @memset(seen, false);
         try collectDeps(ctx, w, task_of, seen, &deps, task.node);
         task.deps = deps.items;
-    }
+    };
     return tasks.items;
 }
 
@@ -317,19 +335,22 @@ fn collectDeps(ctx: *Context, w: Workspace, task_of: []const ?usize, seen: []boo
     }
 }
 
-fn covered(ctx: *Context, w: Workspace, i: usize, action: eco.Action) Error!bool {
+/// A project above whose own command already includes project `i`. With
+/// `wanted`, only projects marked there count.
+fn coveredBy(ctx: *Context, w: Workspace, i: usize, action: eco.Action, wanted: ?[]const bool) Error!?usize {
     const node = w.nodes[i];
     for (w.nodes, 0..) |other, j| {
         if (i == j or !isInside(node.dir, other.dir)) continue;
+        if (wanted) |marks| if (!marks[j]) continue;
         for (other.projects) |p| {
             const covers = p.ecosystem.covers orelse continue;
-            if (node.projects.len == 1 and node.projects[0].ecosystem == p.ecosystem and try covers(ctx, other.dir, action)) return true;
+            if (node.projects.len == 1 and node.projects[0].ecosystem == p.ecosystem and try covers(ctx, other.dir, action)) return j;
         }
     }
-    return false;
+    return null;
 }
 
-fn isInside(path: []const u8, dir: []const u8) bool {
+pub fn isInside(path: []const u8, dir: []const u8) bool {
     return path.len > dir.len and std.mem.startsWith(u8, path, dir) and std.fs.path.isSep(path[dir.len]);
 }
 
@@ -357,7 +378,9 @@ const Runner = struct {
                 .waiting, .running => ready = false,
             };
             if (task.state != .waiting) continue;
-            const stopping = (r.failed and !r.options.keep_going) or process.interrupts.requested.load(.monotonic);
+            // Findings of a linter are worth seeing for every project.
+            const patient = r.options.keep_going or r.options.action == .lint or r.options.action == .fmt;
+            const stopping = (r.failed and !patient) or process.interrupts.requested.load(.monotonic);
             if (stopping) {
                 r.skip(task);
                 continue;

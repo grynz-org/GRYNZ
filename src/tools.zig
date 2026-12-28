@@ -74,6 +74,13 @@ pub const go: Spec = .{
     .toolchain = "go",
     .hint = .{ .windows = "winget install GoLang.Go", .macos = "brew install go", .linux = "see https://go.dev/doc/install" },
 };
+pub const gofmt: Spec = .{ .id = "gofmt", .name = "gofmt", .candidates = &.{&.{"gofmt"}}, .toolchain = "go", .borrowed = true, .hint = go.hint };
+pub const golangci: Spec = .{
+    .id = "golangci-lint",
+    .name = "golangci-lint",
+    .candidates = &.{&.{"golangci-lint"}},
+    .hint = .{ .windows = "winget install GolangCI.golangci-lint", .macos = "brew install golangci-lint", .linux = "see https://golangci-lint.run/docs/welcome/install" },
+};
 pub const zig: Spec = .{
     .id = "zig",
     .name = "Zig",

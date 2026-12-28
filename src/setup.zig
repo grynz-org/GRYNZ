@@ -91,7 +91,7 @@ fn wants(ctx: *Context, list: []const Problem) ![]const Want {
 
 pub fn run(ctx: *Context, w: workspace.Workspace, options: workspace.RunOptions, dry_run: bool) Error!process.Status {
     if (w.nodes.len == 0) return ctx.fail(Exit.usage, "found no projects in {s}", .{w.root});
-    const wanted = try workspace.selection(ctx, w, options.only);
+    const wanted = try workspace.selection(ctx, w, options);
     const before = try problems(ctx, w, wanted);
     for (try wants(ctx, before)) |want| {
         const text = if (want.requirement) |r| try ctx.print("{s} {s} {s}", .{ want.name, r, ctx.style(.dim, try ctx.print("({s})", .{want.source})) }) else want.name;
@@ -137,10 +137,7 @@ pub fn run(ctx: *Context, w: workspace.Workspace, options: workspace.RunOptions,
     // no reason to leave everything else undone.
     var ready: usize = 0;
     for (tasks) |*task| {
-        const complete = for (task.plan.steps) |step| {
-            if (!step.tool.found) break false;
-        } else true;
-        if (complete) ready += 1 else task.state = .skipped;
+        if (plans.allFound(task.plan)) ready += 1 else task.state = .skipped;
     }
     const status = if (ready > 0) try workspace.runAll(ctx, w, tasks, options) else process.Status.ok;
     if (missing) return ctx.fail(Exit.tool_missing, "some tools are missing. Install the ones listed above, then run 'grynz setup' again", .{});

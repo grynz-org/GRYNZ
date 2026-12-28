@@ -81,6 +81,7 @@ const Job = struct {
                 .args = o.args,
                 .release = o.release,
                 .bin = o.bin,
+                .check = o.check,
             }, o.as);
             return choice.plan;
         };
@@ -128,6 +129,7 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
         .release = options.release,
         .args = options.args,
         .only = options.targets,
+        .check = options.check,
         .keep_going = options.keep_going,
         .use_cache = !options.no_cache,
         .jobs = try jobCount(ctx, options),
@@ -141,7 +143,7 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
     if (options.dry_run) {
         for (tasks) |task| {
             write(ctx, "{s}\n", .{ctx.style(.bold, w.nodes[task.node].id)});
-            for (task.plan.steps) |step| write(ctx, "  {s}\n", .{try plans.display(ctx.arena, step)});
+            for (try plans.describe(ctx, task.plan)) |line| write(ctx, "  {s}\n", .{line});
         }
         return .ok;
     }
@@ -198,30 +200,32 @@ fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Erro
             write(ctx, "{s}\n", .{try plans.display(ctx.arena, step)});
             if (!step.tool.found) write(ctx, "{s}\n", .{ctx.style(.yellow, try ctx.print("# not installed: {s}", .{step.tool.spec.name}))});
         }
+        for (plan.remove) |path| write(ctx, "delete {s}\n", .{path});
         return .ok;
     }
     try process.check(ctx, plan);
-    if (announce and !options.quiet) for (plan.steps) |step| {
-        ctx.err.print("{s}\n", .{ctx.style(.dim, try ctx.print("$ {s}", .{try shown(ctx, plan, step)}))}) catch {};
+    if (plan.steps.len == 0 and plan.remove.len == 0) {
+        write(ctx, "already clean\n", .{});
+        return .ok;
+    }
+    if (announce and !options.quiet) for ((try plans.describe(ctx, plan))[0..plan.steps.len]) |line| {
+        ctx.err.print("{s}\n", .{ctx.style(.dim, try ctx.print("$ {s}", .{line}))}) catch {};
     };
     return process.run(ctx, plan);
 }
 
 const verbs = [_]eco.Action{ .build, .run, .@"test", .deps };
+/// Shown only where they mean something.
+const extras = [_]eco.Action{ .lint, .fmt, .clean };
 
 fn writeVerb(ctx: *Context, verb: []const u8, plan: Plan, suffix: []const u8) !void {
-    for (plan.steps, 0..) |step, i| {
-        write(ctx, "  {s}{s}", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{if (i == 0) verb else ""})), try shown(ctx, plan, step) });
-        if (i + 1 == plan.steps.len) write(ctx, "{s}", .{ctx.style(.dim, suffix)});
-        if (!step.tool.found) write(ctx, "  {s}", .{ctx.style(.yellow, "(not installed)")});
+    const lines = try plans.describe(ctx, plan);
+    for (lines, 0..) |line, i| {
+        write(ctx, "  {s}{s}", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{if (i == 0) verb else ""})), line });
+        if (i + 1 == lines.len) write(ctx, "{s}", .{ctx.style(.dim, suffix)});
+        if (i < plan.steps.len and !plan.steps[i].tool.found) write(ctx, "  {s}", .{ctx.style(.yellow, "(not installed)")});
         write(ctx, "\n", .{});
     }
-}
-
-/// A step as text, without the random name of the temporary directory.
-fn shown(ctx: *Context, plan: Plan, step: plans.Step) ![]const u8 {
-    const text = try plans.display(ctx.arena, step);
-    return if (plan.scratch) |dir| std.mem.replaceOwned(u8, ctx.arena, text, dir, "<temp>") else text;
 }
 
 /// Bare `grynz`: what is this, and what would each command do?
@@ -275,6 +279,13 @@ fn info(ctx: *Context, options: cli.Options) Error!Status {
         const line = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
         write(ctx, "  {s}{s}\n", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{verb})), ctx.style(.dim, line) });
     }
+    for (extras) |action| {
+        const choice = eco.choose(ctx, ctx.cwd, .{ .action = action, .dir = ctx.cwd }, null) catch |err| {
+            if (err != error.Reported) return err;
+            continue;
+        };
+        try writeVerb(ctx, @tagName(action), choice.plan, "");
+    }
     ctx.failure = null;
     return .ok;
 }
@@ -287,7 +298,7 @@ fn writeInfo(ctx: *Context, js: *std.json.Stringify, found: []const eco.Project)
     try js.endArray();
     try js.objectField("commands");
     try js.beginObject();
-    if (found.len > 0) for (verbs) |action| {
+    if (found.len > 0) for (verbs ++ extras) |action| {
         try js.objectField(@tagName(action));
         if (eco.choose(ctx, ctx.cwd, .{ .action = action, .dir = ctx.cwd }, null)) |choice| {
             try plans.writeJson(ctx, js, choice.plan);

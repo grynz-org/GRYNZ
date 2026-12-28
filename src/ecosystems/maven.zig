@@ -20,6 +20,15 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .build => &.{ "-DskipTests", "package" },
         .@"test" => &.{"test"},
         .deps => &.{"dependency:resolve"},
+        .clean => &.{"clean"},
+        .fmt => goal: {
+            if (!eco.contains(try ctx.readIn(r.dir, "pom.xml"), "spotless-maven-plugin")) return ctx.inapplicable("pom.xml does not set up a formatter (Spotless)", .{});
+            break :goal if (r.check) &.{"spotless:check"} else &.{"spotless:apply"};
+        },
+        .lint => goal: {
+            const goal = checkstyle(try ctx.readIn(r.dir, "pom.xml") orelse "") orelse return ctx.inapplicable("pom.xml does not set up a linter (Checkstyle)", .{});
+            break :goal try ctx.arena.dupe([]const u8, &.{if (goal.len == 0) "checkstyle:check" else try ctx.print("checkstyle:check@{s}", .{goal})});
+        },
         .run => goal: {
             const pom = try ctx.readIn(r.dir, "pom.xml");
             if (eco.contains(pom, "spring-boot-maven-plugin")) break :goal &.{"spring-boot:run"};
@@ -57,4 +66,27 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
 
 fn ownsNested(ctx: *Context, dir: []const u8) Error!bool {
     return eco.contains(try ctx.readIn(dir, "pom.xml"), "<modules>");
+}
+
+/// The execution that checks, or "" when it has no name; null without the
+/// plugin. Rules set for one execution only apply when it is named.
+fn checkstyle(pom: []const u8) ?[]const u8 {
+    const start = std.mem.indexOf(u8, pom, "<artifactId>maven-checkstyle-plugin</artifactId>") orelse return null;
+    const end = std.mem.indexOfPos(u8, pom, start, "</plugin>") orelse return "";
+    var executions = std.mem.splitSequence(u8, pom[start..end], "<execution>");
+    _ = executions.next();
+    while (executions.next()) |execution| {
+        if (std.mem.indexOf(u8, execution, "<goal>check</goal>") == null) continue;
+        const id = std.mem.indexOf(u8, execution, "<id>") orelse return "";
+        const close = std.mem.indexOfPos(u8, execution, id, "</id>") orelse return "";
+        return std.mem.trim(u8, execution[id + 4 .. close], " \t\r\n");
+    }
+    return "";
+}
+
+test checkstyle {
+    const plugin = "<plugin><artifactId>maven-checkstyle-plugin</artifactId>";
+    try std.testing.expectEqual(null, checkstyle("<project/>"));
+    try std.testing.expectEqualStrings("", checkstyle(plugin ++ "</plugin>").?);
+    try std.testing.expectEqualStrings("b", checkstyle(plugin ++ "<execution><id>a</id><goal>checkstyle</goal></execution><execution><id>b</id><goal>check</goal></execution></plugin>").?);
 }

@@ -12,6 +12,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .release = true,
     .plan = plan,
     .needs = needs,
+    .covers = covers,
     .links = links,
 };
 
@@ -20,6 +21,9 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     const name: []const u8 = switch (r.action) {
         .build => return eco.single(ctx, r, &tools.zig, &.{ &.{"build"}, release, r.args }, "build.zig"),
         .deps => return eco.single(ctx, r, &tools.zig, &.{ &.{ "build", "--fetch" }, r.args }, "build.zig.zon"),
+        .fmt => return eco.single(ctx, r, &tools.zig, &.{ &.{"fmt"}, if (r.check) &.{"--check"} else &.{}, r.args, &.{"."} }, "build.zig"),
+        .lint => return ctx.inapplicable("Zig has no separate linter; the compiler does that job", .{}),
+        .clean => return .{ .steps = &.{}, .reason = "Zig has no command for this", .remove = try eco.existing(ctx, r.dir, &.{ ".zig-cache", "zig-cache", "zig-out" }) },
         .run => r.bin orelse "run",
         .@"test" => "test",
     };
@@ -43,6 +47,11 @@ fn zonString(text: []const u8, field: []const u8, from: usize) ?struct { value: 
         return .{ .value = rest[1..end], .end = at };
     }
     return null;
+}
+
+/// `zig fmt .` formats everything below, other projects included.
+fn covers(_: *Context, _: []const u8, action: eco.Action) Error!bool {
+    return action == .fmt;
 }
 
 fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {

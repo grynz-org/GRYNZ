@@ -21,9 +21,12 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .build => "compile",
         .@"test" => "test",
         .deps => "deps.get",
+        .clean => "clean",
+        .fmt => "format",
+        .lint => if (eco.contains(try ctx.readIn(r.dir, "mix.exs"), "{:credo,")) "credo" else return ctx.inapplicable("mix.exs does not depend on a linter (Credo)", .{}),
         .run => if (eco.contains(try ctx.readIn(r.dir, "mix.exs"), "{:phoenix,")) "phx.server" else "run",
     };
-    var s = try eco.step(ctx, r, &tools.mix, &.{ try ctx.arena.dupe([]const u8, &.{task}), r.args });
+    var s = try eco.step(ctx, r, &tools.mix, &.{ try ctx.arena.dupe([]const u8, &.{task}), if (r.check) &.{"--check-formatted"} else &.{}, r.args });
     if (r.release) s.env = &.{.{ .name = "MIX_ENV", .value = "prod" }};
     return .one(ctx.arena, s, "mix.exs");
 }

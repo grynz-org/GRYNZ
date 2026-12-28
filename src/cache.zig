@@ -66,12 +66,7 @@ pub fn prepare(ctx: *Context, w: workspace.Workspace, node: workspace.Node, acti
     if (!any) return null;
 
     const outputs = try eco.projectSetting(ctx, node.dir, "outputs") orelse &.{};
-    for (outputs) |path| {
-        const full = try std.fs.path.resolve(ctx.arena, &.{ node.dir, path });
-        const inside = full.len > node.dir.len and std.mem.startsWith(u8, full, node.dir) and std.fs.path.isSep(full[node.dir.len]);
-        // Restoring deletes outputs first, so they must stay inside the project.
-        if (!inside) return ctx.fail(Exit.usage, "grynz.toml: output '{s}' of {s} must be a path inside that project", .{ path, node.id });
-    }
+    for (outputs) |path| _ = try eco.outputPath(ctx, node.dir, path);
 
     const inputs = try hashInputs(ctx, w, node, outputs);
     var h: Hash = .init(.{});

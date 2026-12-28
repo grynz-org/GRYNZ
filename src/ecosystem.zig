@@ -14,7 +14,23 @@ const versions = @import("version.zig");
 const Plan = plans.Plan;
 const Step = plans.Step;
 
-pub const Action = enum { build, run, @"test", deps };
+pub const Action = enum {
+    build,
+    run,
+    @"test",
+    deps,
+    lint,
+    fmt,
+    clean,
+
+    /// Whether projects must be handled after the ones they depend on.
+    pub fn ordered(action: Action) bool {
+        return switch (action) {
+            .build, .@"test", .deps, .run => true,
+            .lint, .fmt, .clean => false,
+        };
+    }
+};
 
 pub const Request = struct {
     action: Action,
@@ -23,6 +39,8 @@ pub const Request = struct {
     release: bool = false,
     /// Which program to run when a project has several.
     bin: ?[]const u8 = null,
+    /// `fmt` only: report unformatted files instead of changing them.
+    check: bool = false,
     /// Part of a run over the whole repository, see `combine`.
     everything: bool = false,
 };
@@ -257,7 +275,8 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
     const before = ctx.managed;
     defer ctx.managed = before;
     if (as == null) if (ctx.config.root) |root| {
-        const words = try commandWords(ctx, try ctx.config.list(ctx.arena, &.{ "commands", verb }));
+        const key = if (request.check) "fmt-check" else verb;
+        const words = try commandWords(ctx, try ctx.config.list(ctx.arena, &.{ "commands", key }));
         const inside = std.mem.startsWith(u8, start, root);
         const nearest = if (words.len > 0 and inside) try locate(ctx, start) else &.{};
         // A nested project keeps its own commands.
@@ -281,10 +300,12 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
     var usable: std.ArrayList(Choice) = .empty;
     var explanations: std.ArrayList([]const u8) = .empty;
     var inapplicable = true;
+    if (request.check and ctx.config.root != null and toml.get(ctx.config.raw, &.{ "commands", "fmt" }) != null and as == null)
+        return ctx.fail(Exit.usage, "grynz.toml replaces 'fmt', so --check needs its own command:  fmt-check = \"...\"  under [commands]", .{});
     for (found) |project| {
         var r = request;
         r.dir = project.dir;
-        if (project.ecosystem.plan(ctx, r)) |made| {
+        if (planWithOutputs(ctx, project, r)) |made| {
             var plan = made;
             plan.managed = ctx.managed;
             try usable.append(ctx.arena, .{ .project = project, .plan = plan });
@@ -310,11 +331,54 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
 
     var w: std.Io.Writer.Allocating = .init(ctx.arena);
     for (usable.items) |c| w.writer.print("\n  grynz {s} --as {s: <8} {s}", .{
-        verb, c.project.?.ecosystem.id, try plans.display(ctx.arena, c.plan.steps[c.plan.steps.len - 1]),
+        verb, c.project.?.ecosystem.id, try std.mem.join(ctx.arena, " && ", try plans.describe(ctx, c.plan)),
     }) catch return error.OutOfMemory;
     return ctx.fail(Exit.usage, "{s} has more than one project type. Choose one:{s}\n  To make it permanent, set  ecosystem = \"...\"  under [project.\"{s}\"] in grynz.toml.", .{
         found[0].dir, w.written(), try relative(ctx, ctx.config.root orelse found[0].dir, found[0].dir),
     });
+}
+
+/// Cleaning also covers whatever grynz.toml lists as the project's outputs.
+fn planWithOutputs(ctx: *Context, project: Project, r: Request) Error!Plan {
+    if (r.action != .clean) return project.ecosystem.plan(ctx, r);
+    const outputs = try projectSetting(ctx, r.dir, "outputs") orelse &.{};
+    var plan = project.ecosystem.plan(ctx, r) catch |err| plan: {
+        if (err != error.Reported or !ctx.failure.?.inapplicable or outputs.len == 0) return err;
+        break :plan Plan{ .steps = &.{}, .reason = "outputs listed in grynz.toml" };
+    };
+    var remove: std.ArrayList([]const u8) = .empty;
+    try remove.appendSlice(ctx.arena, plan.remove);
+    for (outputs) |name| {
+        const path = try outputPath(ctx, r.dir, name);
+        if (ctx.exists(path)) try remove.append(ctx.arena, path);
+    }
+    plan.remove = remove.items;
+    return plan;
+}
+
+/// An entry of `outputs` as an absolute path. Outputs get deleted, so they have
+/// to stay inside the project.
+pub fn outputPath(ctx: *Context, dir: []const u8, name: []const u8) Error![]const u8 {
+    const full = try std.fs.path.resolve(ctx.arena, &.{ dir, name });
+    const inside = full.len > dir.len and std.mem.startsWith(u8, full, dir) and std.fs.path.isSep(full[dir.len]);
+    if (!inside) return ctx.fail(Exit.usage, "grynz.toml: output '{s}' of {s} must be a path inside that project", .{ name, dir });
+    // A link on the way there can lead out of the project again. The output
+    // itself may be a link: deleting that leaves its target alone.
+    var parent = std.fs.path.dirname(full).?;
+    while (parent.len > dir.len and !ctx.exists(parent)) parent = std.fs.path.dirname(parent).?;
+    const cwd = std.Io.Dir.cwd();
+    const real_parent = cwd.realPathFileAlloc(ctx.io, parent, ctx.arena) catch |err| return ctx.fail(Exit.failure, "cannot follow {s}: {t}", .{ parent, err });
+    const real_dir = cwd.realPathFileAlloc(ctx.io, dir, ctx.arena) catch |err| return ctx.fail(Exit.failure, "cannot follow {s}: {t}", .{ dir, err });
+    if (!std.mem.eql(u8, real_parent, real_dir) and !@import("workspace.zig").isInside(real_parent, real_dir))
+        return ctx.fail(Exit.usage, "grynz.toml: output '{s}' of {s} leads outside that project, to {s}", .{ name, dir, real_parent });
+    return full;
+}
+
+/// The ones among `names` that exist in `dir`, as absolute paths.
+pub fn existing(ctx: *Context, dir: []const u8, names: []const []const u8) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    for (names) |name| if (try ctx.existsIn(dir, name)) try list.append(ctx.arena, try ctx.join(&.{ dir, name }));
+    return list.items;
 }
 
 /// Two ways of building the same thing, so doing both would be wrong.
@@ -324,18 +388,32 @@ const rivals = [_][2][]const u8{ .{ "maven", "gradle" }, .{ "zig", "cmake" } };
 /// both, and "everything" means both too. Null when only the user can decide.
 fn combine(ctx: *Context, request: Request, choices: []const Choice) !?Plan {
     if (request.action == .run or request.args.len > 0) return null;
-    if (request.action != .deps and !request.everything) return null;
+    // Building and testing one directory in two ways is rarely what was meant.
+    const either = request.action == .build or request.action == .@"test";
+    if (either and !request.everything) return null;
+    var remove: std.ArrayList([]const u8) = .empty;
     var steps: std.ArrayList(Step) = .empty;
     var reasons: std.ArrayList([]const u8) = .empty;
     for (choices) |c| {
-        for (choices) |other| for (rivals) |pair| {
+        if (either) for (choices) |other| for (rivals) |pair| {
             if (std.mem.eql(u8, c.project.?.ecosystem.id, pair[0]) and std.mem.eql(u8, other.project.?.ecosystem.id, pair[1])) return null;
         };
         if (c.plan.scratch != null) return null;
         try steps.appendSlice(ctx.arena, c.plan.steps);
+        for (c.plan.remove) |path| {
+            for (remove.items) |old| {
+                if (std.mem.eql(u8, old, path)) break;
+            } else try remove.append(ctx.arena, path);
+        }
         try reasons.append(ctx.arena, c.plan.reason);
     }
-    return .{ .steps = steps.items, .reason = try std.mem.join(ctx.arena, "; ", reasons.items), .managed = ctx.managed };
+    return .{
+        .steps = steps.items,
+        .reason = try std.mem.join(ctx.arena, "; ", reasons.items),
+        .managed = ctx.managed,
+        .remove = remove.items,
+        .keep_going = request.action == .lint or request.check,
+    };
 }
 
 fn manifestNames(ctx: *Context) ![]const u8 {
@@ -448,4 +526,14 @@ pub fn entries(ctx: *Context, dir: []const u8, kind: std.Io.File.Kind) ![]const 
         }
     }.less);
     return names.items;
+}
+
+/// A tool the project itself installs, so GRYNZ cannot offer to.
+pub fn projectTool(ctx: *Context, name: []const u8, path: ?[]const u8) !tools.Resolved {
+    const spec = try ctx.arena.create(tools.Spec);
+    spec.* = tools.local;
+    spec.name = name;
+    spec.candidates = try ctx.arena.dupe([]const []const u8, &.{try ctx.arena.dupe([]const u8, &.{name})});
+    spec.hint = .{ .windows = "grynz deps", .macos = "grynz deps", .linux = "grynz deps" };
+    return .{ .label = name, .argv = try ctx.arena.dupe([]const u8, &.{path orelse name}), .found = path != null, .spec = spec };
 }

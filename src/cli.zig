@@ -6,7 +6,7 @@ const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 
-pub const Command = enum { info, setup, build, run, @"test", deps, doctor, graph, toolchain, cache, completions, help, version };
+pub const Command = enum { info, setup, build, run, @"test", lint, fmt, clean, deps, doctor, graph, toolchain, cache, completions, help, version };
 
 pub const Options = struct {
     command: Command = .info,
@@ -23,6 +23,7 @@ pub const Options = struct {
     jobs: ?[]const u8 = null,
     all: bool = false,
     keep_going: bool = false,
+    check: bool = false,
     no_cache: bool = false,
     release: bool = false,
     dry_run: bool = false,
@@ -35,8 +36,8 @@ pub const Options = struct {
     }
 };
 
-const work = [_]Command{ .build, .run, .@"test", .deps };
-const many = [_]Command{ .build, .@"test", .deps };
+const work = [_]Command{ .build, .run, .@"test", .lint, .fmt, .clean, .deps };
+const many = [_]Command{ .build, .@"test", .lint, .fmt, .clean, .deps };
 const many_or_setup = many ++ [_]Command{.setup};
 const work_or_setup = work ++ [_]Command{.setup};
 
@@ -50,6 +51,7 @@ pub const Flag = struct {
 
 pub const flags = [_]Flag{
     .{ .long = "--all", .short = "-a", .field = "all", .commands = &many, .help = "every project in the repository, in dependency order" },
+    .{ .long = "--check", .field = "check", .commands = &.{.fmt}, .help = "report unformatted files instead of changing them" },
     .{ .long = "--jobs", .short = "-j", .field = "jobs", .commands = &many_or_setup, .help = "projects to run at once with --all" },
     .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many_or_setup, .help = "with --all, continue after a failure" },
     .{ .long = "--no-cache", .field = "no_cache", .commands = &many, .help = "with --all, neither read nor write the cache" },
@@ -60,7 +62,7 @@ pub const flags = [_]Flag{
     .{ .long = "--entry", .field = "entry", .commands = &.{.run}, .help = "Erlang function to call (default: main)" },
     .{ .long = "--profile", .short = "-p", .field = "profile", .commands = &work_or_setup, .help = "apply [profile.<name>] from grynz.toml" },
     .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .commands = &work_or_setup, .help = "show the commands without running them" },
-    .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
+    .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .lint, .fmt, .clean, .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
     .{ .long = "--languages", .field = "languages", .commands = &.{.doctor}, .help = "check every supported language" },
     .{ .long = "--quiet", .short = "-q", .field = "quiet", .help = "do not print the command being run" },
 };
@@ -153,6 +155,9 @@ pub const command_help = [_]struct { []const u8, []const u8, []const u8 }{
     .{ "build", "[file|dir]", "compile a source file, or build the project" },
     .{ "run", "[file|dir] [args]", "run a source file or the project" },
     .{ "test", "[dir]", "run the project's tests" },
+    .{ "lint", "[dir]", "look for problems with the project's linter" },
+    .{ "fmt", "[dir]", "format the code with the project's formatter" },
+    .{ "clean", "[dir]", "delete what builds have produced" },
     .{ "deps", "[dir]", "install the project's dependencies" },
     .{ "watch", "[build|run|test] ...", "do it again whenever files change" },
     .{ "doctor", "", "compare required tools with installed ones" },

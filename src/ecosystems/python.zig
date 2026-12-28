@@ -14,6 +14,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .manifests = &.{ "pyproject.toml", "setup.py", "requirements.txt", "Pipfile" },
     .plan = plan,
     .needs = needs,
+    .covers = covers,
     .projectName = projectName,
     .links = links,
 };
@@ -102,8 +103,61 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
                 },
             }) };
         },
+        .fmt, .lint => {
+            const tool = try checker(ctx, r.dir, doc, r.action) orelse return if (r.action == .fmt)
+                ctx.inapplicable("this Python project sets up no formatter GRYNZ knows (Ruff or Black)", .{})
+            else
+                ctx.inapplicable("this Python project sets up no linter GRYNZ knows (Ruff or Flake8)", .{});
+            const args: []const []const u8 = switch (tool) {
+                .ruff => if (r.action == .lint) &.{ "check", "." } else if (r.check) &.{ "format", "--check", "." } else &.{ "format", "." },
+                .black => if (r.check) &.{ "--check", "." } else &.{"."},
+                .flake8 => &.{},
+            };
+            return runTool(ctx, r, manager, @tagName(tool), args);
+        },
+        .clean => return ctx.inapplicable("Python has no standard way to clean a project. List what the build produces as  outputs  in grynz.toml to have it deleted", .{}),
         .run => return runPlan(ctx, r, manager, doc),
     }
+}
+
+const Checker = enum { ruff, black, flake8 };
+
+fn checker(ctx: *Context, dir: []const u8, doc: std.json.Value, action: eco.Action) Error!?Checker {
+    if (action == .fmt and toml.get(doc, &.{ "tool", "black" }) != null) return .black;
+    if (toml.get(doc, &.{ "tool", "ruff" }) != null or try ctx.existsIn(dir, "ruff.toml") or try ctx.existsIn(dir, ".ruff.toml")) return .ruff;
+    if (action == .lint and (try ctx.existsIn(dir, ".flake8") or
+        eco.contains(try ctx.readIn(dir, "setup.cfg"), "[flake8]") or eco.contains(try ctx.readIn(dir, "tox.ini"), "[flake8]"))) return .flake8;
+    return null;
+}
+
+/// Projects often configure these tools without depending on them, because an
+/// editor or pre-commit supplies them.
+fn runTool(ctx: *Context, r: eco.Request, manager: Manager, name: []const u8, args: []const []const u8) Error!Plan {
+    const reason = "configured in this project";
+    switch (manager) {
+        .uv => {
+            const listed = eco.contains(try eco.fileAbove(ctx, r.dir, "uv.lock"), try ctx.print("name = \"{s}\"", .{name}));
+            const via: []const []const u8 = if (listed) &.{"run"} else &.{ "tool", "run" };
+            return eco.single(ctx, r, &tools.uv, &.{ via, try ctx.arena.dupe([]const u8, &.{name}), args, r.args }, reason);
+        },
+        .poetry => return eco.single(ctx, r, &tools.poetry, &.{ try ctx.arena.dupe([]const u8, &.{ "run", name }), args, r.args }, reason),
+        .plain => {},
+    }
+    var tool: ?tools.Resolved = null;
+    for ([_][]const u8{ ".venv", "venv" }) |venv| if (tool == null) {
+        tool = try venvProgram(ctx, r.dir, venv, name);
+    };
+    return .one(ctx.arena, .{
+        .tool = tool orelse try eco.projectTool(ctx, name, try tools.find(ctx, name)),
+        .args = try std.mem.concat(ctx.arena, []const u8, &.{ args, r.args }),
+        .cwd = r.dir,
+    }, reason);
+}
+
+/// These tools work on everything below the directory they start in.
+fn covers(ctx: *Context, dir: []const u8, action: eco.Action) Error!bool {
+    if (action != .fmt and action != .lint) return false;
+    return try checker(ctx, dir, try eco.readToml(ctx, dir, "pyproject.toml") orelse .null, action) != null;
 }
 
 fn runPlan(ctx: *Context, r: eco.Request, manager: Manager, doc: std.json.Value) Error!Plan {

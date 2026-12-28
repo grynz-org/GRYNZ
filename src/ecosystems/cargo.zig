@@ -25,6 +25,9 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .build => return eco.single(ctx, r, &tools.cargo, &.{ &.{"build"}, release, bin, r.args }, "Cargo.toml"),
         .@"test" => return eco.single(ctx, r, &tools.cargo, &.{ &.{"test"}, release, r.args }, "Cargo.toml"),
         .deps => return eco.single(ctx, r, &tools.cargo, &.{ &.{"fetch"}, r.args }, "Cargo.toml"),
+        .fmt => return eco.single(ctx, r, &tools.cargo, &.{ &.{"fmt"}, if (r.check) &.{"--check"} else &.{}, r.args }, "rustfmt"),
+        .lint => return eco.single(ctx, r, &tools.cargo, &.{ &.{ "clippy", "--all-targets" }, r.args }, "Clippy"),
+        .clean => return eco.single(ctx, r, &tools.cargo, &.{ &.{"clean"}, r.args }, "Cargo.toml"),
         .run => {
             const doc = try eco.readToml(ctx, r.dir, "Cargo.toml") orelse .null;
             const runnable = toml.get(doc, &.{"workspace"}) != null or toml.get(doc, &.{"bin"}) != null or

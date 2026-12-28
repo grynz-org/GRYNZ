@@ -27,6 +27,19 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         },
         .@"test" => return eco.single(ctx, r, &tools.go, &.{ &.{"test"}, r.args, &.{"./..."} }, "go.mod"),
         .deps => return eco.single(ctx, r, &tools.go, &.{ &.{ "mod", "download" }, r.args }, "go.mod"),
+        .fmt => {
+            if (!r.check) return eco.single(ctx, r, &tools.go, &.{ &.{"fmt"}, r.args, &.{"./..."} }, "go.mod");
+            var s = try eco.step(ctx, r, &tools.gofmt, &.{ &.{"-l"}, r.args, try sources(ctx, r.dir) });
+            s.must_be_silent = true;
+            return .one(ctx.arena, s, "lists files that 'go fmt' would change");
+        },
+        .lint => {
+            for ([_][]const u8{ ".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json" }) |name| {
+                if (try eco.fileAbove(ctx, r.dir, name) != null) return eco.single(ctx, r, &tools.golangci, &.{ &.{"run"}, r.args }, name);
+            }
+            return eco.single(ctx, r, &tools.go, &.{ &.{"vet"}, r.args, &.{"./..."} }, "go.mod");
+        },
+        .clean => return eco.single(ctx, r, &tools.go, &.{ &.{"clean"}, r.args }, "removes programs built in this directory"),
         .run => {
             const package = try choosePackage(ctx, r);
             // `go run` turns every failure into exit status 1, so build and run
@@ -83,6 +96,20 @@ fn directive(text: []const u8, word: []const u8) ?[]const u8 {
             return std.mem.trim(u8, trimmed[word.len..], " ");
     }
     return null;
+}
+
+/// What `go fmt ./...` looks at. gofmt itself would also enter vendored code,
+/// test data and other modules.
+fn sources(ctx: *Context, dir: []const u8) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    for (try eco.entries(ctx, dir, .file)) |name| if (std.mem.endsWith(u8, name, ".go")) try list.append(ctx.arena, name);
+    for (try eco.subdirs(ctx, dir)) |name| {
+        if (name[0] == '.' or name[0] == '_' or std.mem.eql(u8, name, "vendor") or std.mem.eql(u8, name, "testdata") or std.mem.eql(u8, name, "node_modules")) continue;
+        if (!try ctx.existsIn(try ctx.join(&.{ dir, name }), "go.mod")) try list.append(ctx.arena, name);
+    }
+    // Without any argument gofmt would wait for source code on its input.
+    if (list.items.len == 0) try list.append(ctx.arena, ".");
+    return list.items;
 }
 
 fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {

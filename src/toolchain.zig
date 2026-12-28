@@ -635,7 +635,7 @@ fn installRust(ctx: *Context, wanted: ?[]const u8) Error!void {
     if (os != .windows) cwd.setFilePermissions(ctx.io, path, .executable_file, .{}) catch |err|
         return ctx.fail(Exit.failure, "cannot make rustup-init executable: {t}", .{err});
     ctx.note("rustup installs into ~/.cargo and ~/.rustup; GRYNZ finds it there without a PATH change", .{});
-    return runStep(ctx, try tools.program(ctx, path), &.{ "-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", wanted orelse "stable" });
+    return runStep(ctx, try tools.program(ctx, path), &.{ "-y", "--no-modify-path", "--profile", "minimal", "-c", "rustfmt", "-c", "clippy", "--default-toolchain", wanted orelse "stable" });
 }
 
 fn runStep(ctx: *Context, tool: tools.Resolved, args: []const []const u8) Error!void {

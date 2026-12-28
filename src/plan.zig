@@ -15,6 +15,9 @@ pub const Step = struct {
     /// Absolute directory to run in; null means the current directory.
     cwd: ?[]const u8 = null,
     env: []const EnvVar = &.{},
+    /// For checkers that report problems but still exit with success, such as
+    /// `gofmt -l`: any output counts as a failure.
+    must_be_silent: bool = false,
 
     pub fn argv(step: Step, arena: std.mem.Allocator) ![]const []const u8 {
         return std.mem.concat(arena, []const u8, &.{ step.tool.argv, step.args });
@@ -29,6 +32,10 @@ pub const Plan = struct {
     scratch: ?[]const u8 = null,
     /// Installed toolchains the project uses; null keeps the current ones.
     managed: ?[]const Managed = null,
+    /// Absolute paths of build output to delete after the steps.
+    remove: []const []const u8 = &.{},
+    /// Run the remaining steps after one fails, to report everything at once.
+    keep_going: bool = false,
 
     pub fn one(arena: std.mem.Allocator, step: Step, reason: []const u8) !Plan {
         const steps = try arena.alloc(Step, 1);
@@ -47,6 +54,23 @@ pub fn display(arena: std.mem.Allocator, step: Step) ![]const u8 {
         writeWord(&w.writer, word) catch return error.OutOfMemory;
     };
     return w.written();
+}
+
+/// Every command and deletion of a plan as text.
+pub fn describe(ctx: *Context, plan: Plan) ![]const []const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    for (plan.steps) |step| {
+        const text = try display(ctx.arena, step);
+        // The temporary directory has a random name nobody needs to see.
+        try lines.append(ctx.arena, if (plan.scratch) |dir| try std.mem.replaceOwned(u8, ctx.arena, text, dir, "<temp>") else text);
+    }
+    for (plan.remove) |path| try lines.append(ctx.arena, try ctx.print("delete {s}", .{path}));
+    return lines.items;
+}
+
+pub fn allFound(plan: Plan) bool {
+    for (plan.steps) |step| if (!step.tool.found) return false;
+    return true;
 }
 
 fn writeWord(w: *std.Io.Writer, word: []const u8) !void {
@@ -81,9 +105,13 @@ pub fn writeJson(ctx: *Context, js: *std.json.Stringify, plan: Plan) !void {
         try js.endObject();
         try js.objectField("tool_found");
         try js.write(step.tool.found);
+        try js.objectField("must_be_silent");
+        try js.write(step.must_be_silent);
         try js.endObject();
     }
     try js.endArray();
+    try js.objectField("delete");
+    try js.write(plan.remove);
     try js.endObject();
 }
 

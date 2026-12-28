@@ -96,11 +96,14 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         };
         return eco.single(ctx, r, specFor(pm.manager), &.{ install, r.args }, "package.json and its lockfile");
     }
+    if (r.action == .fmt) return format(ctx, r, doc);
     const choices: []const []const u8 = if (r.bin) |name| try ctx.arena.dupe([]const u8, &.{name}) else switch (r.action) {
         .build => &.{"build"},
         .run => &.{ "start", "dev" },
         .@"test" => &.{"test"},
-        .deps => unreachable,
+        .lint => &.{"lint"},
+        .clean => &.{"clean"},
+        .deps, .fmt => unreachable,
     };
     for (choices) |name| {
         if (script(doc, name) == null) continue;
@@ -114,7 +117,79 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     if (r.action == .run and r.bin == null) if (toml.string(doc, &.{"main"})) |main| {
         if (try ctx.existsIn(r.dir, main)) return eco.single(ctx, r, &tools.node, &.{ &.{main}, r.args }, "\"main\" in package.json");
     };
+    if (r.action == .lint) for (linters) |tool| if (dependsOn(doc, tool[0])) return local(ctx, r, tool[1], tool[2..], tool[0]);
+    if (r.action == .clean) return ctx.inapplicable("package.json has no clean script. List what the build produces as  outputs  in grynz.toml to have it deleted", .{});
     return ctx.inapplicable("package.json has no {s} script", .{try std.mem.join(ctx.arena, " or ", choices)});
+}
+
+/// Package, program, arguments.
+const linters = [_][]const []const u8{
+    &.{ "eslint", "eslint", "." },
+    &.{ "@biomejs/biome", "biome", "lint" },
+    &.{ "oxlint", "oxlint" },
+};
+/// Package, arguments to write and arguments to check.
+const formatters = [_]struct { []const u8, []const u8, []const []const u8, []const []const u8 }{
+    .{ "prettier", "prettier", &.{ "--write", "." }, &.{ "--check", "." } },
+    .{ "@biomejs/biome", "biome", &.{ "format", "--write" }, &.{"format"} },
+    .{ "oxfmt", "oxfmt", &.{}, &.{"--check"} },
+};
+
+/// The repository's own script knows which files to format, so it comes first.
+/// Names do not settle what a script does: "format" often only checks, next to
+/// a "format:fix" that writes.
+fn format(ctx: *Context, r: eco.Request, doc: std.json.Value) Error!Plan {
+    const writing = [_][]const u8{ "format:fix", "format:write", "fmt:fix", "fmt:write", "prettier:write", "format", "fmt", "prettier" };
+    const checking = [_][]const u8{ "format:check", "format:ci", "fmt:check", "check:format", "prettier:check", "format", "fmt", "prettier" };
+    for (if (r.check) checking else writing) |name| {
+        const text = script(doc, name) orelse continue;
+        if (only(text) == !r.check) continue;
+        const pm = try packageManager(ctx, r.dir);
+        const separator: []const []const u8 = if (pm.manager == .npm and r.args.len > 0) &.{"--"} else &.{};
+        return eco.single(ctx, r, specFor(pm.manager), &.{ &.{ "run", name }, separator, r.args }, try ctx.print("the \"{s}\" script in package.json", .{name}));
+    }
+    for (formatters) |f| if (dependsOn(doc, f[0])) return local(ctx, r, f[1], if (r.check) f[3] else f[2], f[0]);
+    for (if (r.check) writing else checking) |name| if (script(doc, name) != null)
+        return ctx.inapplicable("the \"{s}\" script in package.json {s}", .{ name, if (r.check) "changes files, and there is none that only checks" else "only checks, and there is none that changes files" });
+    return ctx.inapplicable("package.json sets up no formatter GRYNZ knows (a format script, Prettier, Biome or oxfmt)", .{});
+}
+
+/// Whether a formatting script only checks.
+fn only(text: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, text, " \t");
+    while (words.next()) |word| {
+        for ([_][]const u8{ "--check", "-c", "--list-different", "-l", "ci" }) |flag| if (std.mem.eql(u8, word, flag)) return true;
+        // `turbo run format:check` and the like.
+        if (std.mem.endsWith(u8, word, ":check") or std.mem.endsWith(u8, word, ":ci")) return true;
+    }
+    return false;
+}
+
+fn dependsOn(doc: std.json.Value, name: []const u8) bool {
+    for ([_][]const u8{ "devDependencies", "dependencies" }) |table| if (toml.get(doc, &.{ table, name }) != null) return true;
+    return false;
+}
+
+/// A program from node_modules, there or in a workspace root above.
+fn local(ctx: *Context, r: eco.Request, name: []const u8, args: []const []const u8, reason: []const u8) Error!Plan {
+    var dir = r.dir;
+    const path = while (true) {
+        if (try tools.find(ctx, try ctx.join(&.{ dir, "node_modules", ".bin", name }))) |found| break found;
+        if (try ctx.existsIn(dir, ".git")) break null;
+        dir = std.fs.path.dirname(dir) orelse break null;
+    };
+    return .one(ctx.arena, .{
+        .tool = try eco.projectTool(ctx, name, path),
+        .args = try std.mem.concat(ctx.arena, []const u8, &.{ args, r.args }),
+        .cwd = r.dir,
+    }, try ctx.print("{s} is a dependency in package.json", .{reason}));
+}
+
+test only {
+    try std.testing.expect(only("vp fmt --check \"src/**\""));
+    try std.testing.expect(only("turbo run format:check"));
+    try std.testing.expect(!only("prettier --write ."));
+    try std.testing.expect(!only("oxfmt"));
 }
 
 /// A workspace root with a script for the action is the repository's own way of
@@ -126,6 +201,13 @@ fn covers(ctx: *Context, dir: []const u8, action: eco.Action) Error!bool {
         .build => script(doc, "build") != null,
         .@"test" => script(doc, "test") != null,
         .run => false,
+        .lint => script(doc, "lint") != null or for (linters) |tool| {
+            if (dependsOn(doc, tool[0])) break true;
+        } else false,
+        .fmt => script(doc, "format") != null or script(doc, "fmt") != null or for (formatters) |f| {
+            if (dependsOn(doc, f[0])) break true;
+        } else false,
+        .clean => script(doc, "clean") != null,
         // One install at the root serves every member.
         .deps => true,
     };

@@ -22,6 +22,17 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .build => &.{"assemble"},
         .@"test" => &.{"test"},
         .deps => return ctx.inapplicable("Gradle downloads dependencies when it builds", .{}),
+        .clean => &.{"clean"},
+        .fmt => task: {
+            if (try anyScript(ctx, r.dir, mentions("spotless"))) break :task if (r.check) &.{"spotlessCheck"} else &.{"spotlessApply"};
+            if (try anyScript(ctx, r.dir, hasKtlint)) break :task if (r.check) &.{"ktlintCheck"} else &.{"ktlintFormat"};
+            return ctx.inapplicable("no Gradle build script here sets up a formatter (Spotless or ktlint)", .{});
+        },
+        .lint => task: {
+            if (try anyScript(ctx, r.dir, mentions("detekt"))) break :task &.{"detekt"};
+            if (try anyScript(ctx, r.dir, hasKtlint)) break :task &.{"ktlintCheck"};
+            return ctx.inapplicable("no Gradle build script here sets up a linter (detekt or ktlint)", .{});
+        },
         .run => task: {
             if (try anyScript(ctx, r.dir, isSpringBoot)) break :task &.{"bootRun"};
             if (try anyScript(ctx, r.dir, isApplication)) break :task &.{"run"};
@@ -63,6 +74,19 @@ fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {
 
 fn ownsNested(ctx: *Context, dir: []const u8) Error!bool {
     return try ctx.existsIn(dir, "settings.gradle") or try ctx.existsIn(dir, "settings.gradle.kts");
+}
+
+/// The plugin, not ktlint used by Spotless, which brings no tasks of its own.
+fn hasKtlint(text: []const u8) bool {
+    return eco.contains(text, "org.jlleitschuh.gradle.ktlint") or eco.contains(text, "plugins.ktlint");
+}
+
+fn mentions(comptime word: []const u8) *const fn ([]const u8) bool {
+    return struct {
+        fn matches(text: []const u8) bool {
+            return eco.contains(text, word);
+        }
+    }.matches;
 }
 
 fn isSpringBoot(text: []const u8) bool {
