@@ -43,7 +43,7 @@ pub fn build(b: *std.Build) void {
     paths.addOptionPath("fake", fake_tool.getEmittedBin());
     const integration_step = b.step("test-cli", "Run the grynz binary against temporary projects");
     // Separate programs, so they run at the same time.
-    for ([_][]const u8{ "files", "projects", "toolchains", "upkeep", "watch" }) |name| {
+    for ([_][]const u8{ "files", "new", "projects", "toolchains", "upkeep", "watch" }) |name| {
         const part = b.addTest(.{
             .name = name,
             .root_module = b.createModule(.{

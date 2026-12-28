@@ -10,6 +10,11 @@ const commands = blk: {
     for (cli.command_help, 0..) |c, i| text = text ++ (if (i > 0) " " else "") ++ c[0];
     break :blk text;
 };
+const kinds = blk: {
+    var text: []const u8 = "";
+    for (@import("scaffold.zig").kinds, 0..) |k, i| text = text ++ (if (i > 0) " " else "") ++ k.names[0];
+    break :blk text;
+};
 const options = blk: {
     var text: []const u8 = "";
     for (cli.flags, 0..) |f, i| text = text ++ (if (i > 0) " " else "") ++ f.long;
@@ -23,6 +28,7 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
             "  if [[ $COMP_CWORD -eq 1 ]]; then COMPREPLY=($(compgen -W \"" ++ commands ++ "\" -- \"$cur\")); return; fi\n" ++
             "  case \"$prev\" in\n" ++
             "    watch) COMPREPLY=($(compgen -W \"build run test\" -f -- \"$cur\")); return;;\n" ++
+            "    new) COMPREPLY=($(compgen -W \"" ++ kinds ++ "\" -- \"$cur\")); return;;\n" ++
             "    toolchain) COMPREPLY=($(compgen -W \"list install remove\" -- \"$cur\")); return;;\n" ++
             "    cache) COMPREPLY=($(compgen -W \"clear\" -- \"$cur\")); return;;\n" ++
             "    completions) COMPREPLY=($(compgen -W \"bash zsh fish powershell\" -- \"$cur\")); return;;\n" ++
@@ -36,6 +42,7 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
                 "  if (( CURRENT == 2 )); then _describe command commands; return; fi\n" ++
                 "  case \"${words[2]}\" in\n" ++
                 "    watch) (( CURRENT == 3 )) && compadd build run test; _files;;\n" ++
+                "    new) (( CURRENT == 3 )) && compadd " ++ kinds ++ ";;\n" ++
                 "    toolchain) (( CURRENT == 3 )) && compadd list install remove;;\n" ++
                 "    cache) compadd clear;;\n" ++
                 "    completions) compadd bash zsh fish powershell;;\n" ++
@@ -49,7 +56,8 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
                 if (f.short) |s| try w.print(" -s {s}", .{s[1..]});
                 try w.print(" -d '{s}'\n", .{f.help});
             }
-            try w.writeAll("complete -c grynz -n '__fish_seen_subcommand_from toolchain' -f -a 'list install remove'\n" ++
+            try w.writeAll("complete -c grynz -n '__fish_seen_subcommand_from new' -f -a '" ++ kinds ++ "'\n" ++
+                "complete -c grynz -n '__fish_seen_subcommand_from toolchain' -f -a 'list install remove'\n" ++
                 "complete -c grynz -n '__fish_seen_subcommand_from completions' -f -a 'bash zsh fish powershell'\n");
         },
         .powershell => try w.writeAll("Register-ArgumentCompleter -Native -CommandName grynz -ScriptBlock {\n" ++
@@ -58,6 +66,7 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
             "  $position = if ($word) { $words.Count - 1 } else { $words.Count }\n" ++
             "  $choices = if ($position -le 1) { '" ++ commands ++ "' -split ' ' }\n" ++
             "    elseif ($word -like '-*') { '" ++ options ++ "' -split ' ' }\n" ++
+            "    elseif ($position -eq 2 -and $words[1] -eq 'new') { '" ++ kinds ++ "' -split ' ' }\n" ++
             "    elseif ($position -eq 2 -and $words[1] -eq 'toolchain') { 'list', 'install', 'remove' }\n" ++
             "    elseif ($position -eq 2 -and $words[1] -eq 'watch') { 'build', 'run', 'test' }\n" ++
             "    elseif ($position -eq 2 -and $words[1] -eq 'completions') { 'bash', 'zsh', 'fish', 'powershell' }\n" ++

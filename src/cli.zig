@@ -6,7 +6,7 @@ const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 
-pub const Command = enum { info, setup, build, run, @"test", lint, fmt, clean, deps, doctor, graph, toolchain, cache, completions, help, version };
+pub const Command = enum { info, new, setup, build, run, @"test", lint, fmt, clean, deps, doctor, graph, toolchain, cache, completions, help, version };
 
 pub const Options = struct {
     command: Command = .info,
@@ -65,10 +65,10 @@ pub const flags = [_]Flag{
     .{ .long = "--out", .short = "-o", .field = "out", .commands = &.{ .build, .run }, .help = "output directory for a single file" },
     .{ .long = "--entry", .field = "entry", .commands = &.{.run}, .help = "Erlang function to call (default: main)" },
     .{ .long = "--profile", .short = "-p", .field = "profile", .commands = &work_or_setup, .help = "apply [profile.<name>] from grynz.toml" },
-    .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .commands = &work_or_setup, .help = "show the commands without running them" },
+    .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .commands = &(work_or_setup ++ [_]Command{.new}), .help = "show the commands without running them" },
     .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .lint, .fmt, .clean, .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
     .{ .long = "--languages", .field = "languages", .commands = &.{.doctor}, .help = "check every supported language" },
-    .{ .long = "--quiet", .short = "-q", .field = "quiet", .help = "do not print the command being run" },
+    .{ .long = "--quiet", .short = "-q", .field = "quiet", .commands = &(work ++ [_]Command{.new}), .help = "do not print the command being run" },
 };
 
 pub fn parse(ctx: *Context, argv: []const []const u8) Error!Options {
@@ -155,6 +155,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 }
 
 pub const command_help = [_]struct { []const u8, []const u8, []const u8 }{
+    .{ "new", "<language> <name>", "start a project; without arguments, list the languages" },
     .{ "setup", "[dir...]", "install the toolchains and dependencies a repository needs" },
     .{ "build", "[file|dir]", "compile a source file, or build the project" },
     .{ "run", "[file|dir] [args]", "run a source file or the project" },

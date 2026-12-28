@@ -11,6 +11,7 @@ const eco = @import("ecosystem.zig");
 const languages = @import("languages.zig");
 const plans = @import("plan.zig");
 const process = @import("process.zig");
+const scaffold = @import("scaffold.zig");
 const setup = @import("setup.zig");
 const toolchain = @import("toolchain.zig");
 const watch = @import("watch.zig");
@@ -38,6 +39,7 @@ pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
                 .info => info(ctx, options),
                 .doctor => diagnose(ctx, options),
                 .setup => prepare(ctx, options),
+                .new => create(ctx, options),
                 .graph => graph(ctx, options),
                 else => work(ctx, options),
             };
@@ -165,6 +167,22 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
     return workspace.runAll(ctx, w, tasks, run);
 }
 
+fn create(ctx: *Context, options: cli.Options) Error!Status {
+    if (options.targets.len == 0) {
+        write(ctx, "Usage: grynz new <language> <name>\n\n{s}", .{try scaffold.list(ctx)});
+        return .ok;
+    }
+    const kind = scaffold.find(options.targets[0]) orelse
+        return ctx.fail(Exit.usage, "GRYNZ cannot start a '{s}' project. It knows:\n{s}", .{ options.targets[0], try scaffold.list(ctx) });
+    if (options.targets.len != 2) return ctx.fail(Exit.usage, "give the project one name, as in  grynz new {s} hello", .{options.targets[0]});
+    const path = options.targets[1];
+    const plan = try scaffold.plan(ctx, kind, path, options.args);
+    const status = try execute(ctx, plan, options, true);
+    if (!status.success() or options.dry_run or options.quiet) return status;
+    write(ctx, "{s}  Next:  cd {s}  and  grynz {s}\n", .{ ctx.style(.green, try ctx.print("Created {s}.", .{path})), path, kind.next });
+    return .ok;
+}
+
 fn prepare(ctx: *Context, options: cli.Options) Error!Status {
     return setup.run(ctx, try workspace.discover(ctx), .{
         .action = .deps,
@@ -210,7 +228,9 @@ fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Erro
     }
     if (options.dry_run) {
         if (plan.reason.len > 0) write(ctx, "{s}\n", .{ctx.style(.dim, try ctx.print("# {s}", .{plan.reason}))});
+        for (plan.files) |file| if (!file.internal) write(ctx, "create {s}\n", .{file.path});
         for (plan.steps) |step| {
+            if (options.command == .new) if (step.cwd) |dir| if (!std.mem.eql(u8, dir, ctx.cwd)) write(ctx, "# in {s}\n", .{dir});
             write(ctx, "{s}\n", .{try plans.display(ctx.arena, step)});
             if (!step.tool.found) write(ctx, "{s}\n", .{ctx.style(.yellow, try ctx.print("# not installed: {s}", .{step.tool.spec.name}))});
         }
@@ -218,7 +238,7 @@ fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Erro
         return .ok;
     }
     try process.check(ctx, plan);
-    if (plan.steps.len == 0 and plan.remove.len == 0) {
+    if (plan.steps.len == 0 and plan.remove.len == 0 and plan.files.len == 0) {
         write(ctx, "already clean\n", .{});
         return .ok;
     }
