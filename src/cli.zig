@@ -23,6 +23,8 @@ pub const Options = struct {
     jobs: ?[]const u8 = null,
     all: bool = false,
     keep_going: bool = false,
+    changed: bool = false,
+    since: ?[]const u8 = null,
     check: bool = false,
     no_cache: bool = false,
     release: bool = false,
@@ -51,6 +53,8 @@ pub const Flag = struct {
 
 pub const flags = [_]Flag{
     .{ .long = "--all", .short = "-a", .field = "all", .commands = &many, .help = "every project in the repository, in dependency order" },
+    .{ .long = "--changed", .short = "-c", .field = "changed", .commands = &many, .help = "like --all, but only what your changes affect" },
+    .{ .long = "--since", .field = "since", .commands = &many, .help = "like --changed, compared with this branch or commit" },
     .{ .long = "--check", .field = "check", .commands = &.{.fmt}, .help = "report unformatted files instead of changing them" },
     .{ .long = "--jobs", .short = "-j", .field = "jobs", .commands = &many_or_setup, .help = "projects to run at once with --all" },
     .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many_or_setup, .help = "with --all, continue after a failure" },
@@ -112,9 +116,9 @@ pub fn parse(ctx: *Context, argv: []const []const u8) Error!Options {
     }
     options.targets = targets.items;
     // Setting up always looks at the whole repository, or the named parts.
-    if (options.command == .setup) options.all = true;
+    if (options.command == .setup or options.changed or options.since != null) options.all = true;
     if (options.watch and (options.all or options.json or options.dry_run))
-        return ctx.fail(Exit.usage, "watch cannot be combined with --all, --json or --dry-run", .{});
+        return ctx.fail(Exit.usage, "watch cannot be combined with --all, --changed, --since, --json or --dry-run", .{});
     if (!options.all) for ([_]struct { bool, []const u8 }{
         .{ options.jobs != null, "--jobs" }, .{ options.keep_going, "--keep-going" }, .{ options.no_cache, "--no-cache" },
     }) |only| if (only[0]) return ctx.fail(Exit.usage, "{s} only applies together with --all", .{only[1]});

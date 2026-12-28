@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const cache = @import("cache.zig");
+const changes = @import("changes.zig");
 const cli = @import("cli.zig");
 const completions = @import("completions.zig");
 const config = @import("config.zig");
@@ -124,17 +125,29 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
     if (options.bin != null or options.as != null or options.out != null)
         return ctx.fail(Exit.usage, "--bin, --as and --out cannot be combined with --all", .{});
     const w = try workspace.discover(ctx);
+    var affected: ?[]const bool = null;
+    if (options.changed or options.since != null) {
+        const found = try changes.affected(ctx, w, options.since);
+        affected = found.marks;
+        ctx.note("{d} of {d} projects are affected by changes since {s}", .{ std.mem.count(bool, found.marks, &.{true}), w.nodes.len, found.base });
+    }
     const run: workspace.RunOptions = .{
         .action = std.meta.stringToEnum(eco.Action, @tagName(options.command)).?,
         .release = options.release,
         .args = options.args,
         .only = options.targets,
+        .affected = affected,
         .check = options.check,
         .keep_going = options.keep_going,
         .use_cache = !options.no_cache,
         .jobs = try jobCount(ctx, options),
     };
     const tasks = try workspace.schedule(ctx, w, run);
+    // Nothing changed is a success, and scripts want JSON either way.
+    if (tasks.len == 0 and affected != null) {
+        write(ctx, "{s}\n", .{if (options.json) "[]" else "nothing to do"});
+        return .ok;
+    }
     if (tasks.len == 0) return ctx.fail(Exit.usage, "no project here can '{t}'", .{options.command});
     if (options.json) {
         writeTasks(ctx, w, tasks) catch return error.OutOfMemory;

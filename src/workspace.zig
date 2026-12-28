@@ -226,6 +226,8 @@ pub const RunOptions = struct {
     args: []const []const u8 = &.{},
     /// Project paths to limit the run to.
     only: []const []const u8 = &.{},
+    /// Limits the run to projects marked here, see changes.zig.
+    affected: ?[]const bool = null,
     check: bool = false,
     jobs: ?usize = null,
     keep_going: bool = false,
@@ -252,7 +254,11 @@ pub fn selection(ctx: *Context, w: Workspace, options: RunOptions) Error![]const
         const i = w.find(id) orelse w.find(name) orelse return ctx.fail(Exit.usage, "'{s}' is not a project in this repository. See 'grynz graph'.", .{name});
         wanted[i] = true;
     }
-    if (options.action.ordered()) {
+    if (options.affected) |affected| for (wanted, affected) |*a, b| {
+        a.* = a.* and b;
+    };
+    // Testing what changed does not mean testing everything below it again.
+    if (options.action.ordered() and (options.affected == null or options.action != .@"test")) {
         const asked = try ctx.arena.dupe(bool, wanted);
         for (asked, 0..) |yes, i| if (yes) for (w.nodes[i].deps) |j| mark(w, wanted, j);
     }

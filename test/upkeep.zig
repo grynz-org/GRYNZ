@@ -1,4 +1,4 @@
-//! lint, fmt and clean.
+//! lint, fmt, clean and --changed.
 
 const std = @import("std");
 const paths = @import("paths");
@@ -78,6 +78,12 @@ fn has(text: []const u8, needle: []const u8) !void {
     if (std.mem.indexOf(u8, text, needle) != null) return;
     std.debug.print("missing '{s}' in:\n{s}\n", .{ needle, text });
     return error.TextNotFound;
+}
+
+fn hasNot(text: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, text, needle) == null) return;
+    std.debug.print("unexpected '{s}' in:\n{s}\n", .{ needle, text });
+    return error.TextFound;
 }
 
 /// A real repository, independent of the settings of whoever runs the tests.
@@ -162,4 +168,75 @@ test "clean stays inside the project when links lead out of it" {
     try s.expect(&.{ "clean", "tool" }, 0, "deleted ");
     try testing.expect(!s.exists("tool/zig-out"));
     try testing.expect(s.exists("outside/sub/precious.txt"));
+}
+
+test "--changed follows dependencies, commits and untracked files" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try start(s);
+    try s.write("api/go.mod", "module api\n");
+    try s.expect(&.{ "test", "--changed" }, 0, "no commits yet");
+    const scripts = "\"scripts\":{\"build\":\"x\",\"test\":\"x\"}";
+    try s.write("core/package.json", "{\"name\":\"core\"," ++ scripts ++ "}");
+    try s.write("ui/package.json", "{\"name\":\"ui\",\"dependencies\":{\"core\":\"*\"}," ++ scripts ++ "}");
+    try s.write("web/package.json", "{\"name\":\"web\",\"dependencies\":{\"ui\":\"*\"}," ++ scripts ++ "}");
+    try s.write("api/go.mod", "module api\n");
+    try commit(s);
+    try s.expect(&.{ "test", "--changed" }, 0, "nothing to do");
+    try s.expect(&.{ "test", "--changed", "--json" }, 0, "[]");
+
+    try s.write("ui/new.js", "1");
+    var result = try s.run(&.{ "test", "--changed" });
+    try testing.expectEqual(0, result.code);
+    try has(result.err, "2 of 4 projects are affected by changes since main");
+    try has(result.out, "ok ui");
+    try has(result.out, "ok web");
+    try hasNot(result.out, "core");
+    try hasNot(result.out, "api");
+    // A build also needs what the affected projects are built from.
+    result = try s.run(&.{ "build", "--changed" });
+    try has(result.out, "ok core");
+    try hasNot(result.out, "api");
+
+    // On a branch, committed work counts as well.
+    try git(s, &.{ "checkout", "-q", "-b", "work" });
+    try commit(s);
+    try s.expect(&.{ "test", "--changed" }, 0, "2 of 4");
+    try s.expect(&.{ "test", "--since", "HEAD" }, 0, "0 of 4");
+    // A deletion is a change too, and combines with named projects.
+    try s.tmp.dir.deleteFile(io, "ui/new.js");
+    try s.expect(&.{ "test", "--since", "HEAD" }, 0, "2 of 4");
+    result = try s.run(&.{ "test", "--since", "HEAD", "web" });
+    try has(result.out, "test: 1 ok");
+
+    // A file beside the projects may matter to all of them; prose does not.
+    try git(s, &.{ "checkout", "-q", "." });
+    try s.write("README.md", "x");
+    try s.expect(&.{ "test", "--since", "HEAD" }, 0, "0 of 4");
+    try s.write("tsconfig.base.json", "{}");
+    try s.expect(&.{ "test", "--since", "HEAD" }, 0, "4 of 4");
+
+    try s.expect(&.{ "test", "--since", "nope" }, 2, "no branch or commit called 'nope'");
+    try s.expect(&.{ "test", "--since", "--output=x" }, 2, "not a branch or commit");
+}
+
+test "projects under a workspace root run on their own when the root does not" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try start(s);
+    try s.write("package.json", "{\"name\":\"root\",\"workspaces\":[\"p/*\"],\"scripts\":{\"build\":\"all\"}}");
+    for ([_][]const u8{ "a", "b" }) |name| {
+        try s.write(try std.fmt.allocPrint(s.arena.allocator(), "p/{s}/package.json", .{name}), "{\"scripts\":{\"build\":\"x\"}}");
+    }
+    try commit(s);
+    try s.expect(&.{ "build", "--all" }, 0, "build: 1 ok");
+    try s.write("p/a/x.js", "");
+    try s.expect(&.{ "build", "--changed" }, 0, "ok p/a");
+    try s.expect(&.{ "build", "--all", "p/b" }, 0, "ok p/b");
+    // Members share one install, at the root.
+    const result = try s.run(&.{ "deps", "--all", "p/a", "p/b" });
+    try has(result.out, "ok . ");
+    try has(result.out, "deps: 1 ok");
 }
