@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const app = @import("app.zig");
 const process = @import("process.zig");
+const toolchain = @import("toolchain.zig");
 const Context = @import("context.zig").Context;
 
 pub fn main(init: std.process.Init) !void {
@@ -29,6 +30,7 @@ pub fn main(init: std.process.Init) !void {
         .color = wantsColor(io, init.environ_map),
     };
 
+    ctx.managed = try toolchain.selected(&ctx);
     process.interrupts.install();
     process.job.install();
     const status = app.main(&ctx, argv.items) catch |e| status: {
@@ -46,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
 
 /// GRYNZ_HOME, or the platform's usual place for per-user application data.
 fn homeDir(arena: std.mem.Allocator, env: *const std.process.Environ.Map) ![]const u8 {
-    if (env.get("GRYNZ_HOME")) |dir| if (std.fs.path.isAbsolute(dir)) return dir;
+    if (env.get("GRYNZ_HOME")) |dir| if (std.fs.path.isAbsolute(dir)) return std.fs.path.resolve(arena, &.{dir});
     if (builtin.os.tag == .windows) {
         if (env.get("LOCALAPPDATA")) |dir| return std.fs.path.join(arena, &.{ dir, "grynz" });
     } else {
@@ -73,4 +75,8 @@ test {
     _ = @import("toml.zig");
     _ = @import("version.zig");
     _ = @import("plan.zig");
+    _ = toolchain;
+    _ = @import("languages/java.zig");
+    _ = @import("ecosystems/go.zig");
+    _ = @import("ecosystems/zig.zig");
 }

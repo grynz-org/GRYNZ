@@ -1,11 +1,18 @@
 //! Connects the command line to the planners and the executor.
 
 const std = @import("std");
+const cache = @import("cache.zig");
 const cli = @import("cli.zig");
+const completions = @import("completions.zig");
 const config = @import("config.zig");
+const doctor = @import("doctor.zig");
+const eco = @import("ecosystem.zig");
 const languages = @import("languages.zig");
 const plans = @import("plan.zig");
 const process = @import("process.zig");
+const toolchain = @import("toolchain.zig");
+const watch = @import("watch.zig");
+const workspace = @import("workspace.zig");
 const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
@@ -17,44 +24,152 @@ pub const version = "0.7.0-alpha";
 pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
     const options = try cli.parse(ctx, argv);
     switch (options.command) {
-        .help => {
-            write(ctx, "{s}", .{cli.help});
-            return .ok;
+        .help => cli.writeHelp(ctx.out) catch {},
+        .version => write(ctx, "grynz {s}\n", .{version}),
+        .completions => return printCompletions(ctx, options),
+        .toolchain => return toolchains(ctx, options),
+        .cache => return caches(ctx, options),
+        else => {
+            try config.load(ctx, options.profile);
+            return switch (options.command) {
+                .info => info(ctx, options),
+                .doctor => diagnose(ctx, options),
+                .graph => graph(ctx, options),
+                else => work(ctx, options),
+            };
         },
-        .version => {
-            write(ctx, "grynz {s}\n", .{version});
-            return .ok;
-        },
-        .build, .run => {},
     }
-    try config.load(ctx, options.profile);
-    return file(ctx, options);
+    return .ok;
 }
 
-fn file(ctx: *Context, options: cli.Options) Error!Status {
-    const target = options.target() orelse
-        return ctx.fail(Exit.usage, "which file? For example:  grynz {t} main.c", .{options.command});
+/// build, run, test and deps.
+fn work(ctx: *Context, options: cli.Options) Error!Status {
+    if (options.all) return everything(ctx, options);
     if (options.targets.len > 1)
-        return ctx.fail(Exit.usage, "expected one file but got {d}. Put compiler arguments after '--'.", .{options.targets.len});
-    const request: languages.Request = .{
-        .file = target,
-        .out = options.out,
-        .args = options.args,
-        .entry = options.entry,
-        .release = options.release,
-    };
-    const plan = if (options.command == .build) try languages.build(ctx, request) else try languages.run(ctx, request);
+        return ctx.fail(Exit.usage, "expected one target but got {d}. Put extra arguments after '--'.", .{options.targets.len});
+    const job: Job = .{ .options = options, .dir = try targetDir(ctx, options), .file = try targetFile(ctx, options) };
+
+    if (options.watch) return watch.loop(ctx, job.dir, job);
+    const plan = try job.plan(ctx);
     // The compilers do not create the output directory themselves.
     if (options.command == .build and !options.dry_run and !options.json) if (options.out) |dir| {
         std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|
             return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
     };
-    // `run` stays silent so a script behaves exactly as if started directly.
-    return execute(ctx, plan, options, options.command == .build);
+    // Running one file stays silent so a script behaves as if started directly.
+    const status = try execute(ctx, plan, options, job.file == null or options.command == .build);
+    if (!status.success()) try suggestProject(ctx, job);
+    return status;
+}
+
+const Job = struct {
+    options: cli.Options,
+    dir: []const u8,
+    file: ?[]const u8,
+
+    pub fn plan(job: Job, ctx: *Context) Error!Plan {
+        const o = job.options;
+        const file = job.file orelse {
+            if (o.out != null) return ctx.fail(Exit.usage, "--out only applies to single files; projects choose their own output directory", .{});
+            if (o.entry != null) return ctx.fail(Exit.usage, "--entry only applies to Erlang files", .{});
+            const choice = try eco.choose(ctx, job.dir, .{
+                .action = std.meta.stringToEnum(eco.Action, @tagName(o.command)).?,
+                .dir = job.dir,
+                .args = o.args,
+                .release = o.release,
+                .bin = o.bin,
+            }, o.as);
+            return choice.plan;
+        };
+        if (o.bin != null or o.as != null) return ctx.fail(Exit.usage, "--bin and --as only apply to projects", .{});
+        const request: languages.Request = .{ .file = file, .out = o.out, .args = o.args, .entry = o.entry, .release = o.release };
+        return switch (o.command) {
+            .build => languages.build(ctx, request),
+            .run => languages.run(ctx, request),
+            else => ctx.fail(Exit.usage, "'grynz {t}' works on projects, not single files", .{o.command}),
+        };
+    }
+};
+
+fn targetFile(ctx: *Context, options: cli.Options) Error!?[]const u8 {
+    const target = options.target() orelse return null;
+    return if (ctx.isDir(try ctx.absolute(target))) null else target;
+}
+
+fn targetDir(ctx: *Context, options: cli.Options) Error![]const u8 {
+    const target = options.target() orelse return ctx.cwd;
+    const path = try ctx.absolute(target);
+    if (!ctx.isDir(path)) return std.fs.path.dirname(path) orelse ctx.cwd;
+    // Naming a directory must not silently act on a project above it.
+    if ((try eco.detect(ctx, path)).len == 0) return ctx.fail(Exit.usage, "there is no project in {s}", .{target});
+    return path;
+}
+
+/// A file that fails on its own often just belongs to a project.
+fn suggestProject(ctx: *Context, job: Job) Error!void {
+    if (job.file == null or job.options.quiet) return;
+    // A program that ran and failed needs no advice.
+    if (job.options.command != .build) return;
+    const found = try eco.locate(ctx, job.dir);
+    if (found.len == 0) return;
+    ctx.note("{s} is part of a {s} project. To build all of it:  grynz build", .{ job.file.?, found[0].ecosystem.name });
+}
+
+fn everything(ctx: *Context, options: cli.Options) Error!Status {
+    if (options.bin != null or options.as != null or options.out != null)
+        return ctx.fail(Exit.usage, "--bin, --as and --out cannot be combined with --all", .{});
+    const w = try workspace.discover(ctx);
+    const run: workspace.RunOptions = .{
+        .action = std.meta.stringToEnum(eco.Action, @tagName(options.command)).?,
+        .release = options.release,
+        .args = options.args,
+        .only = options.targets,
+        .keep_going = options.keep_going,
+        .use_cache = !options.no_cache,
+        .jobs = if (options.jobs) |text| jobs: {
+            const n = std.fmt.parseInt(usize, text, 10) catch 0;
+            if (n == 0) return ctx.fail(Exit.usage, "--jobs needs a number of at least 1, not '{s}'", .{text});
+            break :jobs n;
+        } else null,
+    };
+    const tasks = try workspace.schedule(ctx, w, run);
+    if (tasks.len == 0) return ctx.fail(Exit.usage, "no project here can '{t}'", .{options.command});
+    if (options.json) {
+        writeTasks(ctx, w, tasks) catch return error.OutOfMemory;
+        return .ok;
+    }
+    if (options.dry_run) {
+        for (tasks) |task| {
+            write(ctx, "{s}\n", .{ctx.style(.bold, w.nodes[task.node].id)});
+            for (task.plan.steps) |step| write(ctx, "  {s}\n", .{try plans.display(ctx.arena, step)});
+        }
+        return .ok;
+    }
+    for (tasks) |task| try process.check(ctx, task.plan);
+    return workspace.runAll(ctx, w, tasks, run);
+}
+
+fn writeTasks(ctx: *Context, w: workspace.Workspace, tasks: []const workspace.Task) !void {
+    var js: std.json.Stringify = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } };
+    try js.beginArray();
+    for (tasks) |task| {
+        try js.beginObject();
+        try js.objectField("project");
+        try js.write(w.nodes[task.node].id);
+        try js.objectField("after");
+        try js.beginArray();
+        for (task.deps) |d| try js.write(w.nodes[tasks[d].node].id);
+        try js.endArray();
+        try js.objectField("plan");
+        try plans.writeJson(ctx, &js, task.plan);
+        try js.endObject();
+    }
+    try js.endArray();
+    try ctx.out.writeAll("\n");
 }
 
 /// Prints or runs a plan, depending on --dry-run and --json.
-pub fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Error!Status {
+fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Error!Status {
     if (options.json) {
         var js: std.json.Stringify = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } };
         plans.writeJson(ctx, &js, plan) catch return error.OutOfMemory;
@@ -71,17 +186,174 @@ pub fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) 
     }
     try process.check(ctx, plan);
     if (announce and !options.quiet) for (plan.steps) |step| {
-        ctx.err.print("{s}\n", .{ctx.style(.dim, try ctx.print("$ {s}", .{try plans.display(ctx.arena, step)}))}) catch {};
+        const text = try plans.display(ctx.arena, step);
+        const short = if (plan.scratch) |dir| try std.mem.replaceOwned(u8, ctx.arena, text, dir, "<temp>") else text;
+        ctx.err.print("{s}\n", .{ctx.style(.dim, try ctx.print("$ {s}", .{short}))}) catch {};
     };
     return process.run(ctx, plan);
 }
 
+const verbs = [_]eco.Action{ .build, .run, .@"test", .deps };
+
+/// Bare `grynz`: what is this, and what would each command do?
+fn info(ctx: *Context, options: cli.Options) Error!Status {
+    const found = try eco.locate(ctx, ctx.cwd);
+    var js: std.json.Stringify = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } };
+    if (options.json) {
+        writeInfo(ctx, &js, found) catch return error.OutOfMemory;
+        return .ok;
+    }
+    if (found.len == 0) {
+        cli.writeHelp(ctx.out) catch {};
+        return .ok;
+    }
+    for (found) |p| write(ctx, "{s} {s}\n{s}\n", .{
+        ctx.style(.bold, p.name),
+        ctx.style(.dim, try ctx.print("{s} project", .{p.ecosystem.name})),
+        ctx.style(.dim, p.dir),
+    });
+    write(ctx, "\n", .{});
+    for (verbs) |action| {
+        const verb = @tagName(action);
+        if (eco.choose(ctx, ctx.cwd, .{ .action = action, .dir = ctx.cwd }, null)) |choice| {
+            for (choice.plan.steps, 0..) |step, i| {
+                write(ctx, "  {s}{s}", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{if (i == 0) verb else ""})), try plans.display(ctx.arena, step) });
+                if (!step.tool.found) write(ctx, "  {s}", .{ctx.style(.yellow, "(not installed)")});
+                write(ctx, "\n", .{});
+            }
+        } else |err| {
+            if (err != error.Reported) return err;
+            const text = ctx.failure.?.message;
+            const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+            write(ctx, "  {s}{s}\n", .{ ctx.style(.bold, try ctx.print("{s: <7}", .{verb})), ctx.style(.dim, first) });
+        }
+    }
+    ctx.failure = null;
+    return .ok;
+}
+
+fn writeInfo(ctx: *Context, js: *std.json.Stringify, found: []const eco.Project) !void {
+    try js.beginObject();
+    try js.objectField("projects");
+    try js.beginArray();
+    for (found) |p| try js.write(.{ .name = p.name, .ecosystem = p.ecosystem.id, .dir = p.dir });
+    try js.endArray();
+    try js.objectField("commands");
+    try js.beginObject();
+    if (found.len > 0) for (verbs) |action| {
+        try js.objectField(@tagName(action));
+        if (eco.choose(ctx, ctx.cwd, .{ .action = action, .dir = ctx.cwd }, null)) |choice| {
+            try plans.writeJson(ctx, js, choice.plan);
+        } else |err| {
+            if (err != error.Reported) return err;
+            try js.write(.{ .unavailable = ctx.failure.?.message });
+        }
+    };
+    try js.endObject();
+    try js.endObject();
+    try ctx.out.writeAll("\n");
+}
+
+fn diagnose(ctx: *Context, options: cli.Options) Error!Status {
+    const w = if (options.languages) workspace.Workspace{ .root = ctx.cwd, .nodes = &.{} } else try workspace.discover(ctx);
+    if (w.nodes.len == 0 and !options.json) {
+        try doctor.allLanguages(ctx);
+        return .ok;
+    }
+    return if (try doctor.repository(ctx, w, options.json)) .ok else .{ .code = Exit.failure };
+}
+
+fn graph(ctx: *Context, options: cli.Options) Error!Status {
+    const w = try workspace.discover(ctx);
+    if (options.json) {
+        writeGraph(ctx, w) catch return error.OutOfMemory;
+        return .ok;
+    }
+    if (w.nodes.len == 0) return ctx.fail(Exit.usage, "found no projects in {s}", .{w.root});
+    for (w.nodes) |node| {
+        write(ctx, "{s}", .{ctx.style(.bold, node.id)});
+        for (node.projects) |p| write(ctx, " {s}", .{ctx.style(.dim, p.ecosystem.name)});
+        write(ctx, "\n", .{});
+        for (node.deps) |d| write(ctx, "  needs {s}\n", .{w.nodes[d].id});
+    }
+    return .ok;
+}
+
+fn writeGraph(ctx: *Context, w: workspace.Workspace) !void {
+    var js: std.json.Stringify = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } };
+    try js.beginObject();
+    try js.objectField("root");
+    try js.write(w.root);
+    try js.objectField("projects");
+    try js.beginArray();
+    for (w.nodes) |node| {
+        try js.beginObject();
+        try js.objectField("path");
+        try js.write(node.id);
+        try js.objectField("ecosystems");
+        try js.beginArray();
+        for (node.projects) |p| try js.write(p.ecosystem.id);
+        try js.endArray();
+        try js.objectField("needs");
+        try js.beginArray();
+        for (node.deps) |d| try js.write(w.nodes[d].id);
+        try js.endArray();
+        try js.endObject();
+    }
+    try js.endArray();
+    try js.endObject();
+    try ctx.out.writeAll("\n");
+}
+
+fn toolchains(ctx: *Context, options: cli.Options) Error!Status {
+    const action = options.target() orelse "list";
+    const rest = options.targets[@min(1, options.targets.len)..];
+    if (std.mem.eql(u8, action, "list")) {
+        for (ctx.managed) |m| {
+            write(ctx, "{s}", .{ctx.style(.bold, m.name)});
+            for (try toolchain.installedVersions(ctx, m.name)) |v| {
+                write(ctx, " {s}", .{if (std.mem.eql(u8, v, m.version)) ctx.style(.green, try ctx.print("{s}*", .{v})) else v});
+            }
+            write(ctx, "\n", .{});
+        }
+        if (ctx.managed.len == 0) write(ctx, "GRYNZ has not installed any toolchains.\n", .{});
+        write(ctx, "\nAvailable to 'grynz toolchain install <name>[@version]':\n{s}", .{try toolchain.names(ctx)});
+        return .ok;
+    }
+    const installing = std.mem.eql(u8, action, "install");
+    if (!installing and !std.mem.eql(u8, action, "remove"))
+        return ctx.fail(Exit.usage, "unknown toolchain action '{s}'. Use list, install or remove.", .{action});
+    if (rest.len == 0) return ctx.fail(Exit.usage, "{s} what? Available:\n{s}", .{ action, try toolchain.names(ctx) });
+    for (rest) |name| if (installing) try toolchain.install(ctx, name) else try toolchain.remove(ctx, name);
+    return .ok;
+}
+
+fn caches(ctx: *Context, options: cli.Options) Error!Status {
+    if (options.target()) |action| {
+        if (!std.mem.eql(u8, action, "clear")) return ctx.fail(Exit.usage, "unknown cache action '{s}'. Use 'grynz cache clear'.", .{action});
+        try cache.clear(ctx);
+        write(ctx, "cache cleared\n", .{});
+        return .ok;
+    }
+    const used = try cache.usage(ctx);
+    write(ctx, "{s}\n{d} files, {Bi:.1}\n", .{ try cache.directory(ctx), used.files, used.bytes });
+    return .ok;
+}
+
+fn printCompletions(ctx: *Context, options: cli.Options) Error!Status {
+    const shell = std.meta.stringToEnum(completions.Shell, options.target() orelse "") orelse
+        return ctx.fail(Exit.usage, "which shell? bash, zsh, fish or powershell", .{});
+    completions.write(ctx.out, shell) catch {};
+    return .ok;
+}
+
 /// Output errors, such as a closed pipe, are not worth failing over.
-pub fn write(ctx: *Context, comptime format: []const u8, args: anytype) void {
+fn write(ctx: *Context, comptime format: []const u8, args: anytype) void {
     ctx.out.print(format, args) catch {};
 }
 
 test {
     _ = languages;
-    _ = config;
+    _ = eco;
+    _ = workspace;
 }

@@ -6,58 +6,88 @@ const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 
-pub const Command = enum { build, run, help, version };
+pub const Command = enum { info, build, run, @"test", deps, doctor, graph, toolchain, cache, completions, help, version };
 
 pub const Options = struct {
-    command: Command = .help,
-    /// Positional arguments: the file for build and run.
+    command: Command = .info,
+    /// `grynz watch <command>`
+    watch: bool = false,
     targets: []const []const u8 = &.{},
     /// Arguments handed over untouched.
     args: []const []const u8 = &.{},
     out: ?[]const u8 = null,
     entry: ?[]const u8 = null,
     profile: ?[]const u8 = null,
+    as: ?[]const u8 = null,
+    bin: ?[]const u8 = null,
+    jobs: ?[]const u8 = null,
+    all: bool = false,
+    keep_going: bool = false,
+    no_cache: bool = false,
     release: bool = false,
     dry_run: bool = false,
     json: bool = false,
     quiet: bool = false,
+    languages: bool = false,
 
     pub fn target(options: Options) ?[]const u8 {
         return if (options.targets.len > 0) options.targets[0] else null;
     }
 };
 
-const Flag = struct {
+const work = [_]Command{ .build, .run, .@"test", .deps };
+const many = [_]Command{ .build, .@"test", .deps };
+
+pub const Flag = struct {
     long: []const u8,
     short: ?[]const u8 = null,
     field: []const u8,
-    commands: []const Command = &.{ .build, .run },
+    commands: []const Command = &work,
+    help: []const u8,
 };
 
-const flags = [_]Flag{
-    .{ .long = "--out", .short = "-o", .field = "out" },
-    .{ .long = "--entry", .field = "entry", .commands = &.{.run} },
-    .{ .long = "--profile", .short = "-p", .field = "profile" },
-    .{ .long = "--release", .short = "-r", .field = "release" },
-    .{ .long = "--dry-run", .short = "-n", .field = "dry_run" },
-    .{ .long = "--json", .field = "json" },
-    .{ .long = "--quiet", .short = "-q", .field = "quiet" },
+pub const flags = [_]Flag{
+    .{ .long = "--all", .short = "-a", .field = "all", .commands = &many, .help = "every project in the repository, in dependency order" },
+    .{ .long = "--jobs", .short = "-j", .field = "jobs", .commands = &many, .help = "projects to run at once with --all" },
+    .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many, .help = "with --all, continue after a failure" },
+    .{ .long = "--no-cache", .field = "no_cache", .commands = &many, .help = "with --all, neither read nor write the cache" },
+    .{ .long = "--release", .short = "-r", .field = "release", .commands = &.{ .build, .run, .@"test" }, .help = "build with optimizations" },
+    .{ .long = "--bin", .short = "-b", .field = "bin", .commands = &.{ .build, .run }, .help = "which program or script to use" },
+    .{ .long = "--as", .field = "as", .help = "which ecosystem, when a directory has several" },
+    .{ .long = "--out", .short = "-o", .field = "out", .commands = &.{ .build, .run }, .help = "output directory for a single file" },
+    .{ .long = "--entry", .field = "entry", .commands = &.{.run}, .help = "Erlang function to call (default: main)" },
+    .{ .long = "--profile", .short = "-p", .field = "profile", .help = "apply [profile.<name>] from grynz.toml" },
+    .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .help = "show the commands without running them" },
+    .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
+    .{ .long = "--languages", .field = "languages", .commands = &.{.doctor}, .help = "check every supported language" },
+    .{ .long = "--quiet", .short = "-q", .field = "quiet", .help = "do not print the command being run" },
 };
 
 pub fn parse(ctx: *Context, argv: []const []const u8) Error!Options {
     var options: Options = .{};
     if (argv.len == 0) return options;
+    var i: usize = 1;
     const word = argv[0];
     if (eql(word, "--version") or eql(word, "-V")) return .{ .command = .version };
     if (eql(word, "--help") or eql(word, "-h")) return .{ .command = .help };
-    options.command = std.meta.stringToEnum(Command, word) orelse {
+    if (eql(word, "watch")) {
+        options.watch = true;
+        options.command = .run;
+        if (argv.len > 1) if (std.meta.stringToEnum(Command, argv[1])) |c| {
+            if (std.mem.indexOfScalar(Command, &.{ .build, .run, .@"test" }, c) == null)
+                return ctx.fail(Exit.usage, "watch works with build, run and test, not '{t}'", .{c});
+            options.command = c;
+            i = 2;
+        };
+    } else if (word.len > 0 and word[0] == '-') {
+        i = 0;
+    } else options.command = std.meta.stringToEnum(Command, word) orelse {
         if (@import("languages.zig").isSource(word))
             return ctx.fail(Exit.usage, "unknown command '{s}'. To run a file:  grynz run {s}", .{ word, word });
         return ctx.fail(Exit.usage, "unknown command '{s}'. Run 'grynz help' to see what is available.", .{word});
     };
 
     var targets: std.ArrayList([]const u8) = .empty;
-    var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
         if (eql(arg, "--")) {
@@ -77,6 +107,11 @@ pub fn parse(ctx: *Context, argv: []const []const u8) Error!Options {
         }
     }
     options.targets = targets.items;
+    if (options.watch and (options.all or options.json or options.dry_run))
+        return ctx.fail(Exit.usage, "watch cannot be combined with --all, --json or --dry-run", .{});
+    if (!options.all) for ([_]struct { bool, []const u8 }{
+        .{ options.jobs != null, "--jobs" }, .{ options.keep_going, "--keep-going" }, .{ options.no_cache, "--no-cache" },
+    }) |only| if (only[0]) return ctx.fail(Exit.usage, "{s} only applies together with --all", .{only[1]});
     return options;
 }
 
@@ -86,10 +121,8 @@ fn parseFlag(ctx: *Context, options: *Options, argv: []const []const u8, i: *usi
     const name = if (equals) |e| arg[0..e] else arg;
     inline for (flags) |flag| {
         if (eql(name, flag.long) or (flag.short != null and eql(name, flag.short.?))) {
-            const allowed = for (flag.commands) |c| {
-                if (c == options.command) break true;
-            } else false;
-            if (!allowed) return ctx.fail(Exit.usage, "{s} does not apply to 'grynz {t}'", .{ flag.long, options.command });
+            if (std.mem.indexOfScalar(Command, flag.commands, options.command) == null)
+                return ctx.fail(Exit.usage, "{s} does not apply to 'grynz {t}'", .{ flag.long, options.command });
             const field = &@field(options, flag.field);
             if (@TypeOf(field.*) == bool) {
                 if (equals != null) return ctx.fail(Exit.usage, "{s} does not take a value", .{flag.long});
@@ -111,25 +144,35 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-pub const help =
-    \\Usage: grynz <command> [options] [target] [-- arguments]
-    \\
-    \\Commands:
-    \\  build <file>          Compile a source file
-    \\  run <file> [args]     Run a source file; everything after the file goes to it
-    \\  help                  Show this text
-    \\
-    \\Options (before the file when using run):
-    \\  -o, --out <dir>       Where to put build output
-    \\  -r, --release         Build with optimizations
-    \\  -p, --profile <name>  Apply [profile.<name>] from grynz.toml
-    \\  -n, --dry-run         Show the commands without running them
-    \\      --json            Print the plan as JSON without running it
-    \\  -q, --quiet           Do not print the command being run
-    \\      --entry <name>    Erlang function to call (default: main)
-    \\  -V, --version         Print the version
-    \\
-    \\Exit status is the status of the tool or program that ran. GRYNZ's own
-    \\errors are 1, 2 for wrong usage, and 127 when a tool is not installed.
-    \\
-;
+pub const command_help = [_]struct { []const u8, []const u8, []const u8 }{
+    .{ "build", "[file|dir]", "compile a source file, or build the project" },
+    .{ "run", "[file|dir] [args]", "run a source file or the project" },
+    .{ "test", "[dir]", "run the project's tests" },
+    .{ "deps", "[dir]", "install the project's dependencies" },
+    .{ "watch", "[build|run|test] ...", "do it again whenever files change" },
+    .{ "doctor", "", "compare required tools with installed ones" },
+    .{ "graph", "", "list the repository's projects and their dependencies" },
+    .{ "toolchain", "list|install|remove", "manage toolchains installed by GRYNZ" },
+    .{ "cache", "[clear]", "show or delete the build cache" },
+    .{ "completions", "<shell>", "print completions for bash, zsh, fish or powershell" },
+    .{ "help", "", "show this text" },
+};
+
+pub fn writeHelp(w: *std.Io.Writer) !void {
+    try w.writeAll("Usage: grynz <command> [options] [target] [-- arguments]\n" ++
+        "       grynz                  show what this project is and what would run\n\nCommands:\n");
+    for (command_help) |c| try w.print("  {s: <12}{s: <24}{s}\n", .{ c[0], c[1], c[2] });
+    try w.writeAll("\nOptions:\n");
+    inline for (flags) |flag| {
+        const takes_value = @FieldType(Options, flag.field) != bool;
+        const spelled = comptime (if (flag.short) |s| s ++ ", " else "    ") ++ flag.long ++ (if (takes_value) " <value>" else "");
+        try w.print("  {s: <26}{s}\n", .{ spelled, flag.help });
+    }
+    try w.writeAll(
+        \\
+        \\With 'run', options go before the file or directory; everything after it is
+        \\passed to the program. The exit status is that of the program or tool that
+        \\ran. GRYNZ's own errors are 1, 2 for wrong usage and 127 for a missing tool.
+        \\
+    );
+}
