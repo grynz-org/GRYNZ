@@ -26,6 +26,9 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 | `grynz build [file\|dir]` | Compile a source file, or build the project |
 | `grynz run [file\|dir] [args]` | Run a source file or the project |
 | `grynz test [dir]` | Run the project's tests |
+| `grynz lint [dir]` | Look for problems with the project's linter |
+| `grynz fmt [dir]` | Format the code with the project's formatter; `--check` only reports |
+| `grynz clean [dir]` | Delete what builds have produced |
 | `grynz deps [dir]` | Install the project's dependencies |
 | `grynz watch [build\|run\|test]` | Do it again whenever files change |
 | `grynz doctor` | Compare the tools the repository asks for with the installed ones |
@@ -77,9 +80,36 @@ GRYNZ looks for a manifest in the current directory, then in the ones above it.
 
 When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Where both are needed, as with the dependencies of a Rust and Node.js project, it does both. Not every command exists everywhere: CMake, for example, does not record which program to run.
 
+### Linting, formatting and cleaning
+
+GRYNZ uses what the project has set up, and does not pick a linter or formatter for you.
+
+| Project | `lint` | `fmt` |
+| --- | --- | --- |
+| Cargo | Clippy | rustfmt |
+| Go | golangci-lint if configured, else `go vet` | `go fmt` |
+| Node.js | the `lint` script, else ESLint, Biome or oxlint | the formatting script, else Prettier, Biome or oxfmt |
+| Python | Ruff or Flake8, if configured | Black or Ruff, if configured |
+| Zig | – | `zig fmt` |
+| Maven | Checkstyle, if configured | Spotless, if configured |
+| Gradle | detekt or ktlint, if configured | Spotless or ktlint, if configured |
+| Mix | Credo, if it is a dependency | `mix format` |
+| Rebar3 | rebar3_lint, if configured | erlfmt, if configured |
+
+`clean` runs the build tool's own command, or the `clean` script of a Node.js project. For Zig and CMake it deletes the build directories. It also deletes the `outputs` listed in `grynz.toml`, but never anything outside the project or containing files that git tracks. `--dry-run` shows what would go.
+
 ## Repositories with several projects
 
-`grynz build --all`, `test --all` and `deps --all` find every project, read the local dependencies in their manifests, and work through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Directories such as `node_modules`, `vendor`, `fixtures` and `templates` are not searched. Name directories to run only those and what they need: `grynz build --all apps/web`.
+With `--all`, the commands `build`, `test`, `lint`, `fmt`, `clean` and `deps` cover every project. GRYNZ finds them, reads the local dependencies in their manifests, and works through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Directories such as `node_modules`, `vendor`, `fixtures` and `templates` are not searched. Name directories to run only those and what they need: `grynz build --all apps/web`.
+
+### Only what changed
+
+```sh
+grynz test --changed             # since your branch left the main one
+grynz test --since HEAD~1        # since a branch or commit you name
+```
+
+GRYNZ asks git for the changed files, including uncommitted and new ones, and picks the projects they belong to and every project that depends on those. A file next to several projects, such as a shared lockfile, counts for all of them; documentation does not. A dependency that no manifest shows has to be listed under `depends` in `grynz.toml`. In CI, check out the full history.
 
 ### Build cache
 
@@ -188,6 +218,7 @@ src/
   workspace.zig, cache.zig     --all and the build cache
   toolchain.zig, doctor.zig    installing and checking tools
   setup.zig                    preparing a cloned repository
+  changes.zig                  what git says has changed
 test/                          command-line tests, with a fake compiler
 docs/                          the website, a separate repository (submodule)
 ```
