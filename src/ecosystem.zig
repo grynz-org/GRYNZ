@@ -43,6 +43,8 @@ pub const Request = struct {
     check: bool = false,
     /// Part of a run over the whole repository, see `combine`.
     everything: bool = false,
+    /// Asked in place of a project type that cannot do this, see `Ecosystem.fallback`.
+    secondary: bool = false,
 };
 
 /// A tool the project needs, and the version it asks for.
@@ -168,6 +170,7 @@ pub const Links = struct {
 pub const Ecosystem = struct {
     id: []const u8,
     name: []const u8,
+    /// File names, or "*.ext" for any file with that ending.
     manifests: []const []const u8,
     /// Whether --release means something here.
     release: bool = false,
@@ -181,6 +184,9 @@ pub const Ecosystem = struct {
     /// True when running `action` here also runs it in the projects below, as
     /// a root package.json script usually does for its workspaces.
     covers: ?*const fn (*Context, []const u8, Action) Error!bool = null,
+    /// Set for tools that only count where no other project type can do what
+    /// was asked. Tells whether the directory is worth listing as a project.
+    fallback: ?*const fn (*Context, []const u8) Error!bool = null,
 };
 
 pub const all = [_]Ecosystem{
@@ -194,6 +200,11 @@ pub const all = [_]Ecosystem{
     @import("ecosystems/gradle.zig").ecosystem,
     @import("ecosystems/mix.zig").ecosystem,
     @import("ecosystems/rebar.zig").ecosystem,
+    @import("ecosystems/dotnet.zig").ecosystem,
+    @import("ecosystems/composer.zig").ecosystem,
+    @import("ecosystems/bundler.zig").ecosystem,
+    @import("ecosystems/make.zig").makefile,
+    @import("ecosystems/make.zig").justfile,
 };
 
 pub const Project = struct {
@@ -207,22 +218,40 @@ pub fn byId(id: []const u8) ?*const Ecosystem {
     return null;
 }
 
-pub fn manifestIn(ctx: *Context, e: *const Ecosystem, dir: []const u8) !?[]const u8 {
-    for (e.manifests) |name| if (try ctx.existsIn(dir, name)) return name;
+pub fn manifestIn(e: *const Ecosystem, files: []const []const u8) ?[]const u8 {
+    for (e.manifests) |name| for (files) |file| {
+        if (if (name[0] == '*') std.ascii.endsWithIgnoreCase(file, name[1..]) else sameName(file, name)) return file;
+    };
     return null;
+}
+
+/// Windows does not tell file names apart by case, and neither does macOS.
+fn sameName(a: []const u8, b: []const u8) bool {
+    return switch (@import("builtin").os.tag) {
+        .windows, .macos => std.ascii.eqlIgnoreCase(a, b),
+        else => std.mem.eql(u8, a, b),
+    };
 }
 
 /// Every ecosystem with a manifest directly in `dir`, honouring a choice made
 /// under [project."<dir>"] in grynz.toml.
 pub fn detect(ctx: *Context, dir: []const u8) Error![]const Project {
+    return detectAmong(ctx, dir, (try contents(ctx, dir)).files);
+}
+
+pub fn detectAmong(ctx: *Context, dir: []const u8, files: []const []const u8) Error![]const Project {
     var found: std.ArrayList(Project) = .empty;
     if (try projectSetting(ctx, dir, "ecosystem")) |chosen| if (chosen.len > 0) {
         const e = byId(chosen[0]) orelse return ctx.fail(Exit.usage, "grynz.toml names an unknown ecosystem '{s}'. Known: {s}", .{ chosen[0], try knownIds(ctx) });
         try found.append(ctx.arena, try describe(ctx, e, dir));
         return found.items;
     };
-    for (&all) |*e| {
-        if (try manifestIn(ctx, e, dir) != null) try found.append(ctx.arena, try describe(ctx, e, dir));
+    for ([_]bool{ false, true }) |fallback| {
+        if (fallback and found.items.len > 0) break;
+        for (&all) |*e| {
+            if ((e.fallback != null) != fallback) continue;
+            if (manifestIn(e, files) != null) try found.append(ctx.arena, try describe(ctx, e, dir));
+        }
     }
     return found.items;
 }
@@ -293,7 +322,7 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
     if (as) |id| {
         found = for (found, 0..) |p, i| {
             if (std.mem.eql(u8, p.ecosystem.id, id)) break found[i .. i + 1];
-        } else return ctx.fail(Exit.usage, "{s} is not a '{s}' project. Known ecosystems: {s}", .{ found[0].dir, id, try knownIds(ctx) });
+        } else if (try fallbackIn(ctx, found[0].dir, id)) |p| try ctx.arena.dupe(Project, &.{p}) else return ctx.fail(Exit.usage, "{s} is not a '{s}' project. Known ecosystems: {s}", .{ found[0].dir, id, try knownIds(ctx) });
     }
 
     ctx.managed = try toolchain.forDir(ctx, found[0].dir, found);
@@ -311,8 +340,12 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
             try usable.append(ctx.arena, .{ .project = project, .plan = plan });
         } else |err| {
             if (err != error.Reported) return err;
-            try explanations.append(ctx.arena, ctx.failure.?.message);
-            if (!ctx.failure.?.inapplicable) inapplicable = false;
+            // "Pick one of these" matters more than "nothing to run here".
+            if (!ctx.failure.?.inapplicable and inapplicable) {
+                inapplicable = false;
+                explanations.clearRetainingCapacity();
+            }
+            if (ctx.failure.?.inapplicable == inapplicable) try explanations.append(ctx.arena, ctx.failure.?.message);
         }
     }
     if (usable.items.len == 1) {
@@ -321,6 +354,22 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
             return ctx.fail(Exit.usage, "--release has no meaning for {s} projects", .{only.project.?.ecosystem.name});
         return only;
     }
+    // The people who wrote a "clean" target for their Python project meant it.
+    if (usable.items.len == 0 and inapplicable and as == null and found[0].ecosystem.fallback == null) for (&all) |*e| {
+        if (e.fallback == null or manifestIn(e, (try contents(ctx, found[0].dir)).files) == null) continue;
+        const failure = ctx.failure;
+        var r = request;
+        r.dir = found[0].dir;
+        r.secondary = true;
+        var plan = e.plan(ctx, r) catch |err| {
+            if (err != error.Reported) return err;
+            ctx.failure = failure;
+            continue;
+        };
+        if (request.release) return ctx.fail(Exit.usage, "--release has no meaning for {s}", .{e.name});
+        plan.managed = ctx.managed;
+        return .{ .project = try describe(ctx, e, r.dir), .plan = plan };
+    };
     if (usable.items.len == 0) {
         const message = try std.mem.join(ctx.arena, "\n  ", explanations.items);
         if (inapplicable) return ctx.inapplicable("{s}", .{message});
@@ -336,6 +385,13 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
     return ctx.fail(Exit.usage, "{s} has more than one project type. Choose one:{s}\n  To make it permanent, set  ecosystem = \"...\"  under [project.\"{s}\"] in grynz.toml.", .{
         found[0].dir, w.written(), try relative(ctx, ctx.config.root orelse found[0].dir, found[0].dir),
     });
+}
+
+/// A Makefile or the like beside another project, when asked for by name.
+fn fallbackIn(ctx: *Context, dir: []const u8, id: []const u8) Error!?Project {
+    const e = byId(id) orelse return null;
+    if (e.fallback == null or manifestIn(e, (try contents(ctx, dir)).files) == null) return null;
+    return try describe(ctx, e, dir);
 }
 
 /// Cleaning also covers whatever grynz.toml lists as the project's outputs.
@@ -507,11 +563,36 @@ pub fn readToml(ctx: *Context, dir: []const u8, name: []const u8) Error!?std.jso
     };
 }
 
-/// Names of the directories directly inside `dir`.
-pub fn subdirs(ctx: *Context, dir: []const u8) ![]const []const u8 {
-    return entries(ctx, dir, .directory);
+pub const Contents = struct { files: []const []const u8, dirs: []const []const u8 };
+
+/// Sorted names of everything directly inside `dir`. Links count as files.
+pub fn contents(ctx: *Context, dir: []const u8) !Contents {
+    var files: std.ArrayList([]const u8) = .empty;
+    var dirs: std.ArrayList([]const u8) = .empty;
+    var handle = std.Io.Dir.cwd().openDir(ctx.io, dir, .{ .iterate = true }) catch return .{ .files = &.{}, .dirs = &.{} };
+    defer handle.close(ctx.io);
+    var it = handle.iterate();
+    while (it.next(ctx.io) catch null) |entry| {
+        try (if (entry.kind == .directory) &dirs else &files).append(ctx.arena, try ctx.arena.dupe(u8, entry.name));
+    }
+    for ([_][][]const u8{ files.items, dirs.items }) |names| std.mem.sort([]const u8, names, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    return .{ .files = files.items, .dirs = dirs.items };
 }
 
+/// Names of the directories directly inside `dir`.
+pub fn subdirs(ctx: *Context, dir: []const u8) ![]const []const u8 {
+    return (try contents(ctx, dir)).dirs;
+}
+
+pub fn filesIn(ctx: *Context, dir: []const u8) ![]const []const u8 {
+    return (try contents(ctx, dir)).files;
+}
+
+/// Names of one kind only, for callers that must not mistake a link for a file.
 pub fn entries(ctx: *Context, dir: []const u8, kind: std.Io.File.Kind) ![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     var handle = std.Io.Dir.cwd().openDir(ctx.io, dir, .{ .iterate = true }) catch return names.items;

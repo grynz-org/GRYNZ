@@ -16,7 +16,7 @@ const Error = @import("context.zig").Error;
 
 const Probe = struct {
     tool: tools.Resolved,
-    version: ?versions.Version = null,
+    versions: []const versions.Version = &.{},
 };
 
 pub const Verdict = enum { ok, missing, wrong_version, unknown };
@@ -111,13 +111,13 @@ fn runProbes(ctx: *Context, probes: []Probe) Error!void {
 
 fn ask(ctx: *Context, probe: *Probe) void {
     const argv = std.mem.concat(ctx.arena, []const u8, &.{ probe.tool.argv, probe.tool.spec.version_args }) catch return;
-    probe.version = versions.find(process.capture(ctx, argv, ctx.home) orelse return);
+    probe.versions = toolchain.readVersions(ctx.arena, probe.tool.spec, process.capture(ctx, argv, ctx.home) orelse return) catch return;
 }
 
 fn judge(need: eco.Need, probe: Probe) Verdict {
     if (!probe.tool.found) return .missing;
     if (need.requirement == null) return .ok;
-    const accepted = need.accepts(probe.version orelse return .unknown) orelse return .unknown;
+    const accepted = need.accepts(toolchain.fitting(probe.versions, need) orelse return .unknown) orelse return .unknown;
     return if (accepted) .ok else .wrong_version;
 }
 
@@ -131,7 +131,7 @@ fn print(ctx: *Context, row: Row, probe: Probe) void {
     ctx.out.print("  {s} {s}", .{ mark, probe.tool.label }) catch {};
     // "zig c++" and "corepack pnpm" are more telling than their first word.
     for (probe.tool.argv[@min(1, probe.tool.argv.len)..]) |arg| ctx.out.print(" {s}", .{arg}) catch {};
-    if (probe.version) |v| ctx.out.print(" {f}", .{v}) catch {};
+    if (toolchain.fitting(probe.versions, row.need)) |v| ctx.out.print(" {f}", .{v}) catch {};
     if (row.need.requirement) |r| ctx.out.print(", wants {s} ({s})", .{ r, row.need.source }) catch {};
     if (probe.tool.found) ctx.out.print("  {s}", .{ctx.style(.dim, probe.tool.argv[0])}) catch {};
     ctx.out.writeAll("\n") catch {};
@@ -180,7 +180,7 @@ fn writeJson(ctx: *Context, sections: []const Section, probes: []const Probe, he
                 .tool = probe.tool.label,
                 .verdict = row.verdict,
                 .path = if (probe.tool.found) probe.tool.argv[0] else null,
-                .version = if (probe.version) |v| try ctx.print("{f}", .{v}) else null,
+                .version = if (toolchain.fitting(probe.versions, row.need)) |v| try ctx.print("{f}", .{v}) else null,
                 .requirement = row.need.requirement,
                 .source = if (row.need.requirement != null) row.need.source else null,
             });

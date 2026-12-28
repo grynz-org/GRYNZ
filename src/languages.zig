@@ -47,6 +47,9 @@ pub const all = [_]Language{
     @import("languages/typescript.zig").language,
     @import("languages/erlang.zig").language,
     @import("languages/elixir.zig").language,
+    @import("languages/csharp.zig").language,
+    @import("languages/php.zig").language,
+    @import("languages/ruby.zig").language,
 };
 
 fn has(list: []const []const u8, ext: []const u8) bool {

@@ -52,7 +52,7 @@ pub const Context = struct {
     /// ones depends on the project, see toolchain.forDir.
     managed: []const Managed = &.{},
     /// Versions already asked for, by program path.
-    known_versions: std.array_hash_map.String(?Version) = .empty,
+    known_versions: std.array_hash_map.String([]const Version) = .empty,
     failure: ?Failure = null,
 
     pub fn fail(ctx: *Context, code: u8, comptime format: []const u8, args: anytype) Error {

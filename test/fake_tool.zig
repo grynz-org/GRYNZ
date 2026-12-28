@@ -14,7 +14,7 @@ pub fn main(init: std.process.Init) !void {
     const own = std.Io.Dir.cwd().readFileAlloc(init.io, try std.fmt.allocPrint(arena, "{s}.version", .{self}), arena, .limited(64)) catch null;
     try out.interface.writeAll("fake:");
     while (it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--version")) {
+        if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "--list-sdks")) {
             try out.interface.print(" version {s}\n", .{own orelse env.get("FAKE_VERSION") orelse "1.2.3"});
             return out.interface.flush();
         }

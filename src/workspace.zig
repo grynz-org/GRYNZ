@@ -31,6 +31,8 @@ pub const Node = struct {
 pub const Workspace = struct {
     root: []const u8,
     nodes: []Node,
+    /// Directories whose Makefile was left out, see `dropCallers`.
+    callers: []const []const u8 = &.{},
 
     pub fn find(w: Workspace, id: []const u8) ?usize {
         const wanted = std.mem.trimEnd(u8, if (std.mem.startsWith(u8, id, "./")) id[2..] else id, "/");
@@ -80,9 +82,56 @@ pub fn discover(ctx: *Context) Error!Workspace {
         if (!ctx.isDir(dir)) return ctx.fail(Exit.usage, "grynz.toml: [workspace] include: no directory {s}", .{dir});
         try walk(ctx, root, dir, &nodes, &.{}, 0);
     }
-    const w: Workspace = .{ .root = root, .nodes = nodes.items };
+    const callers = try dropCallers(ctx, &nodes);
+    const w: Workspace = .{ .root = root, .nodes = nodes.items, .callers = callers };
     try connect(ctx, w);
     return w;
+}
+
+/// A Makefile above other projects usually just calls them, so running both
+/// would do everything twice, at the same time. One inside another project is
+/// usually a helper, such as for regenerating test data, that nobody wants to
+/// run along. One that grynz.toml mentions stays. Makefiles below a Makefile
+/// are left to that one.
+fn dropCallers(ctx: *Context, nodes: *std.ArrayList(Node)) Error![]const []const u8 {
+    var callers: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < nodes.items.len) {
+        const node = nodes.items[i];
+        if (!isFallback(node) or mentioned(ctx, node.id)) {
+            i += 1;
+            continue;
+        }
+        var calls = false;
+        var helps = false;
+        for (nodes.items) |other| if (!isFallback(other)) {
+            calls = calls or isInside(other.dir, node.dir);
+            helps = helps or isInside(node.dir, other.dir);
+        };
+        if (!calls and !helps) {
+            i += 1;
+            continue;
+        }
+        if (!helps) try callers.append(ctx.arena, node.id);
+        _ = nodes.orderedRemove(i);
+    }
+    i = 0;
+    while (i < nodes.items.len) {
+        const node = nodes.items[i];
+        const called = isFallback(node) and !mentioned(ctx, node.id) and for (nodes.items) |other| {
+            if (isFallback(other) and isInside(node.dir, other.dir)) break true;
+        } else false;
+        if (called) _ = nodes.orderedRemove(i) else i += 1;
+    }
+    return callers.items;
+}
+
+fn isFallback(node: Node) bool {
+    return node.projects[0].ecosystem.fallback != null;
+}
+
+fn mentioned(ctx: *Context, id: []const u8) bool {
+    return @import("toml.zig").get(ctx.config.raw, &.{ "project", id }) != null;
 }
 
 fn walk(ctx: *Context, root: []const u8, dir: []const u8, nodes: *std.ArrayList(Node), owners: []const *const eco.Ecosystem, depth: usize) Error!void {
@@ -93,18 +142,20 @@ fn walk(ctx: *Context, root: []const u8, dir: []const u8, nodes: *std.ArrayList(
     var mine: std.ArrayList(eco.Project) = .empty;
     var below: std.ArrayList(*const eco.Ecosystem) = .empty;
     try below.appendSlice(ctx.arena, owners);
-    for (try eco.detect(ctx, dir)) |project| {
+    const inside = try eco.contents(ctx, dir);
+    for (try eco.detectAmong(ctx, dir, inside.files)) |project| {
         const owned = for (owners) |o| {
             if (o == project.ecosystem) break true;
         } else false;
         if (owned) continue;
+        if (project.ecosystem.fallback) |worthwhile| if (!mentioned(ctx, id) and !try worthwhile(ctx, dir)) continue;
         try mine.append(ctx.arena, project);
         if (project.ecosystem.ownsNested) |owns| if (try owns(ctx, dir)) try below.append(ctx.arena, project.ecosystem);
     }
     if (mine.items.len > 0) try nodes.append(ctx.arena, .{ .id = id, .dir = dir, .projects = mine.items });
 
     const ignored = try ctx.config.list(ctx.arena, &.{ "workspace", "ignore" });
-    next: for (try eco.subdirs(ctx, dir)) |name| {
+    next: for (inside.dirs) |name| {
         if (isSkipped(name) or isSample(name)) continue;
         const child = try ctx.join(&.{ dir, name });
         const child_id = try eco.relative(ctx, root, child);

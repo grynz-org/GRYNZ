@@ -100,7 +100,7 @@ const sections = [_]struct { name: []const u8, kind: Kind }{
     .{ .name = "workspace", .kind = .words },
     .{ .name = "watch", .kind = .words },
 };
-const project_keys = [_][]const u8{ "ecosystem", "depends", "cache", "outputs", "inputs", "env_keys" };
+const project_keys = [_][]const u8{ "ecosystem", "depends", "cache", "outputs", "inputs", "env_keys", "solution" };
 const workspace_keys = [_][]const u8{ "ignore", "include" };
 
 fn apply(ctx: *Context, dir: []const u8, text: []const u8, profile: ?[]const u8) Error!void {

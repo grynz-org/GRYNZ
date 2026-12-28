@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 
-const all_tools = [_][]const u8{ "cc", "cxx", "rustc", "go", "zig", "java", "javac", "kotlinc", "python", "node", "typescript", "tsc", "erl", "erlc", "elixir", "elixirc" };
+const all_tools = [_][]const u8{ "cc", "cxx", "rustc", "go", "zig", "java", "javac", "kotlinc", "python", "node", "typescript", "tsc", "erl", "erlc", "elixir", "elixirc", "dotnet", "php", "composer", "ruby", "bundle", "gem", "make", "just" };
 const exe = if (builtin.os.tag == .windows) ".exe" else "";
 
 test "the tool's exit status becomes ours" {
@@ -32,6 +32,7 @@ test "program arguments arrive untouched" {
 test "build commands for every language" {
     const s = try Sandbox.init();
     defer s.deinit();
+    try s.env.put("FAKE_VERSION", "10.0.100");
     try s.fakeTools(&all_tools, "");
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "a.c", "fake: [a.c] [-o] [a" ++ exe ++ "] [-X]" },
@@ -44,6 +45,7 @@ test "build commands for every language" {
         .{ "a.ts", "fake: [a.ts] [-X]" },
         .{ "a.erl", "fake: [-X] [a.erl]" },
         .{ "a.ex", "fake: [-X] [a.ex]" },
+        .{ "a.cs", "fake: [build] [a.cs] [--output] [.] [-X]" },
     };
     for (cases) |case| {
         try s.write(case[0], "");
@@ -70,14 +72,14 @@ test "mistakes are reported with a usage status" {
     const s = try Sandbox.init();
     defer s.deinit();
     try s.write("a.c", "");
-    try s.write("a.rb", "");
+    try s.write("a.lua", "");
     try s.expect(&.{"frob"}, 2, "unknown command 'frob'");
     try s.expect(&.{"a.c"}, 2, "grynz run a.c");
     try s.expect(&.{"build"}, 2, "no project found");
     try s.expect(&.{ "build", "a.c", "--frob" }, 2, "unknown option '--frob'");
     try s.expect(&.{ "build", "a.c", "--out" }, 2, "--out needs a value");
     try s.expect(&.{ "build", "a.c", "--entry", "x" }, 2, "does not apply");
-    try s.expect(&.{ "run", "a.rb" }, 2, "Supported:");
+    try s.expect(&.{ "run", "a.lua" }, 2, "Supported:");
     try s.expect(&.{ "run", "gone.py" }, 1, "no such file: gone.py");
 }
 
@@ -144,4 +146,19 @@ test "--dry-run and --json run nothing" {
     const step = parsed.value.object.get("steps").?.array.items[0].object;
     try testing.expectEqualStrings("a.c", step.get("argv").?.array.items[1].string);
     try testing.expect(step.get("tool_found").?.bool);
+}
+
+test "C#, PHP and Ruby files" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    for ([_][]const u8{ "a.cs", "a.php", "a.rb" }) |name| try s.write(name, "");
+    try s.env.put("FAKE_VERSION", "10.0.100");
+    try s.expect(&.{ "run", "a.cs", "-x", "y z" }, 0, "fake: [run] [--file] [a.cs] [--] [-x] [y z]");
+    try s.expect(&.{ "run", "--release", "a.cs" }, 0, "[a.cs] [--configuration] [Release] [--]");
+    try s.expect(&.{ "run", "a.php", "x" }, 0, "fake: [a.php] [x]");
+    try s.expect(&.{ "run", "a.rb", "x" }, 0, "fake: [a.rb] [x]");
+    try s.expect(&.{ "build", "a.rb" }, 2, "do not need building");
+    try s.env.put("FAKE_VERSION", "8.0.400");
+    try s.expect(&.{ "run", "a.cs" }, 1, "needs the .NET 10 SDK or newer, and the newest here is 8.0.400");
 }

@@ -125,6 +125,7 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
     if (options.bin != null or options.as != null or options.out != null)
         return ctx.fail(Exit.usage, "--bin, --as and --out cannot be combined with --all", .{});
     const w = try workspace.discover(ctx);
+    noteCallers(ctx, w);
     var affected: ?[]const bool = null;
     if (options.changed or options.since != null) {
         const found = try changes.affected(ctx, w, options.since);
@@ -300,6 +301,17 @@ fn info(ctx: *Context, options: cli.Options) Error!Status {
         try writeVerb(ctx, @tagName(action), choice.plan, "");
     }
     ctx.failure = null;
+    // A Makefile at the top says little about the projects below it.
+    if (found[0].ecosystem.fallback != null) {
+        const w = try workspace.discover(ctx);
+        const others = for (w.nodes) |node| {
+            if (workspace.isInside(node.dir, found[0].dir)) break true;
+        } else false;
+        if (others) {
+            write(ctx, "\nProjects in {s}:\n\n", .{w.root});
+            writeNodes(ctx, w);
+        }
+    }
     return .ok;
 }
 
@@ -345,6 +357,11 @@ fn graph(ctx: *Context, options: cli.Options) Error!Status {
     return .ok;
 }
 
+/// Silently skipping a Makefile that does build something would be worse.
+fn noteCallers(ctx: *Context, w: workspace.Workspace) void {
+    for (w.callers) |id| ctx.note("left out the Makefile or justfile in {s}, which has other projects below it. To include it, add  [project.\"{s}\"]  to grynz.toml", .{ id, id });
+}
+
 fn writeNodes(ctx: *Context, w: workspace.Workspace) void {
     for (w.nodes) |node| {
         write(ctx, "{s}", .{ctx.style(.bold, node.id)});
@@ -352,6 +369,7 @@ fn writeNodes(ctx: *Context, w: workspace.Workspace) void {
         write(ctx, "\n", .{});
         for (node.deps) |d| write(ctx, "  needs {s}\n", .{w.nodes[d].id});
     }
+    noteCallers(ctx, w);
 }
 
 fn writeGraph(ctx: *Context, w: workspace.Workspace) !void {

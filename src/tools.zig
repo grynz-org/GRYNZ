@@ -16,6 +16,9 @@ pub const Spec = struct {
     /// Commands that can fill this role, best first.
     candidates: []const []const []const u8,
     version_args: []const []const u8 = &.{"--version"},
+    /// `version_args` lists several installed versions, one per line, and the
+    /// tool picks the one a project asks for by itself.
+    side_by_side: bool = false,
     /// Name accepted by `grynz toolchain install`, when there is one.
     toolchain: ?[]const u8 = null,
     /// Comes with that toolchain but has a version number of its own, like npm.
@@ -219,6 +222,54 @@ pub const gradle: Spec = .{
     .name = "Gradle",
     .candidates = &.{&.{"gradle"}},
     .hint = .{ .windows = "scoop install gradle", .macos = "brew install gradle", .linux = "sdk install gradle (https://sdkman.io)" },
+};
+pub const dotnet: Spec = .{
+    .id = "dotnet",
+    .name = ".NET SDK",
+    .candidates = &.{&.{"dotnet"}},
+    .version_args = &.{"--list-sdks"},
+    .side_by_side = true,
+    .toolchain = "dotnet",
+    .hint = .{ .windows = "winget install Microsoft.DotNet.SDK.10", .macos = "brew install --cask dotnet-sdk", .linux = "see https://learn.microsoft.com/dotnet/core/install/linux" },
+};
+pub const php: Spec = .{
+    .id = "php",
+    .name = "PHP",
+    .candidates = &.{&.{"php"}},
+    .hint = .{ .windows = "scoop install php", .macos = "brew install php", .linux = "install php with your package manager" },
+};
+pub const composer: Spec = .{
+    .id = "composer",
+    .name = "Composer",
+    .candidates = &.{&.{"composer"}},
+    .hint = .{ .windows = "scoop install composer", .macos = "brew install composer", .linux = "see https://getcomposer.org/download" },
+};
+pub const ruby: Spec = .{
+    .id = "ruby",
+    .name = "Ruby",
+    .candidates = &.{&.{"ruby"}},
+    .hint = .{ .windows = "winget install RubyInstallerTeam.RubyWithDevKit.3.4", .macos = "brew install ruby", .linux = "install ruby with your package manager" },
+};
+pub const bundle: Spec = .{
+    .id = "bundle",
+    .name = "Bundler",
+    .candidates = &.{&.{"bundle"}},
+    // Part of Ruby, though some Linux distributions package it separately.
+    .hint = .{ .windows = ruby.hint.windows, .macos = ruby.hint.macos, .linux = "install bundler (or ruby-bundler) with your package manager" },
+};
+pub const gem: Spec = .{ .id = "gem", .name = "RubyGems", .candidates = &.{&.{"gem"}}, .hint = ruby.hint };
+pub const make: Spec = .{
+    .id = "make",
+    .name = "Make",
+    .candidates = &.{ &.{"make"}, &.{"gmake"}, &.{"mingw32-make"} },
+    .hint = .{ .windows = "scoop install make", .macos = "xcode-select --install", .linux = "install make with your package manager" },
+};
+pub const just: Spec = .{
+    .id = "just",
+    .name = "just",
+    .candidates = &.{&.{"just"}},
+    .toolchain = "just",
+    .hint = .{ .windows = "winget install Casey.Just", .macos = "brew install just", .linux = "see https://just.systems" },
 };
 
 /// A program GRYNZ itself produced or found inside a project, given by path.

@@ -2,7 +2,7 @@ const std = @import("std");
 const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 
-const all_tools = [_][]const u8{ "cargo", "go", "node", "npm", "pnpm", "yarn", "bun", "python", "uv", "poetry", "zig", "cmake", "ctest", "mvn", "gradle", "mix", "elixir", "rebar3", "erl", "java", "javac", "cxx" };
+const all_tools = [_][]const u8{ "cargo", "go", "node", "npm", "pnpm", "yarn", "bun", "python", "uv", "poetry", "zig", "cmake", "ctest", "mvn", "gradle", "mix", "elixir", "rebar3", "erl", "java", "javac", "cxx", "dotnet", "php", "composer", "ruby", "bundle", "gem", "make", "just" };
 
 const Case = struct { files: []const [2][]const u8, action: []const u8, args: []const []const u8 = &.{}, want: []const u8, code: u8 = 0 };
 
@@ -35,6 +35,35 @@ const cases = [_]Case{
     .{ .files = &.{.{ "mix.exs", "{:phoenix, \"~> 1.7\"}" }}, .action = "run", .want = "fake: [phx.server]" },
     .{ .files = &.{.{ "rebar.config", "" }}, .action = "test", .want = "fake: [eunit]" },
     .{ .files = &.{.{ "mix.exs", "" }}, .action = "build", .args = &.{"-r"}, .want = "fake: [compile]" },
+    .{ .files = &.{.{ "A.csproj", "" }}, .action = "build", .args = &.{ "-r", "--", "-v:q" }, .want = "fake: [build] [--configuration] [Release] [-v:q]" },
+    .{ .files = &.{.{ "A.csproj", "" }}, .action = "deps", .want = "fake: [restore]\n" },
+    .{ .files = &.{.{ "A.csproj", "" }}, .action = "run", .want = "nothing to run", .code = 2 },
+    .{ .files = &.{.{ "A.fsproj", "<OutputType>Exe</OutputType>" }}, .action = "run", .args = &.{ "--", "x" }, .want = "fake: [run] [--] [x]" },
+    .{ .files = &.{ .{ "A.sln", "\"A\", \"src\\A\\A.csproj\", \"T\", \"T\\T.csproj\"" }, .{ "src/A/A.csproj", "<OutputType>Exe</OutputType>" }, .{ "T/T.csproj", "<OutputType>Exe</OutputType> Microsoft.NET.Test.Sdk" } }, .action = "run", .want = "fake: [run] [--project] [src/A/A.csproj]\n" },
+    .{ .files = &.{ .{ "A.sln", "" }, .{ "A.slnx", "" } }, .action = "test", .want = "fake: [test] [A.slnx]" },
+    .{ .files = &.{ .{ "A.sln", "" }, .{ "B.sln", "" } }, .action = "test", .want = "has several solutions: A.sln, B.sln", .code = 2 },
+    .{ .files = &.{ .{ "A.sln", "" }, .{ "B.sln", "" } }, .action = "test", .args = &.{ "--", "B.sln" }, .want = "fake: [test] [B.sln]" },
+    .{ .files = &.{.{ "composer.json", "{\"scripts\":{\"test\":[\"phpunit\"]}}" }}, .action = "test", .args = &.{ "--", "--filter" }, .want = "fake: [run-script] [test] [--] [--filter]" },
+    .{ .files = &.{ .{ "composer.json", "{\"require-dev\":{\"phpunit/phpunit\":\"^11\"}}" }, .{ "vendor/bin/phpunit", "" } }, .action = "test", .want = "fake: [vendor/bin/phpunit]" },
+    .{ .files = &.{.{ "composer.json", "{\"require-dev\":{\"phpunit/phpunit\":\"^11\"}}" }}, .action = "test", .want = "To install: grynz deps", .code = 127 },
+    .{ .files = &.{ .{ "composer.json", "{}" }, .{ "artisan", "" } }, .action = "run", .want = "fake: [artisan] [serve]" },
+    .{ .files = &.{.{ "composer.json", "{}" }}, .action = "build", .want = "PHP needs no building", .code = 2 },
+    .{ .files = &.{ .{ "Gemfile", "gem 'rspec'" }, .{ "spec/a_spec.rb", "" } }, .action = "test", .want = "fake: [exec] [rspec]" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ "config/application.rb", "" } }, .action = "run", .want = "fake: [exec] [rails] [server]" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ "Rakefile", "Minitest::TestTask.create" } }, .action = "test", .want = "fake: [exec] [rake] [test]" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ "exe/a", "" }, .{ "exe/b", "" } }, .action = "run", .args = &.{ "--bin", "b" }, .want = "fake: [exec] [ruby] [exe/b]" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ "a.gemspec", "" } }, .action = "build", .want = "fake: [build] [a.gemspec]" },
+    .{ .files = &.{.{ "Makefile", "x: y\nbuild test:\n" }}, .action = "build", .args = &.{ "--", "-j4" }, .want = "fake: [build] [-j4]" },
+    .{ .files = &.{.{ "Makefile", "prog: a.o\n" }}, .action = "build", .want = "fake:\n" },
+    .{ .files = &.{.{ "Makefile", "help:\nprog: a.o\n" }}, .action = "build", .want = "Makefile has no build or all", .code = 2 },
+    .{ .files = &.{.{ "Makefile", "install:\n" }}, .action = "deps", .want = "no deps or dependencies", .code = 2 },
+    .{ .files = &.{.{ "Makefile", "run:\n" }}, .action = "run", .args = &.{ "--", "x" }, .want = "only accepts variables", .code = 2 },
+    .{ .files = &.{.{ "justfile", "test *args:\n" }}, .action = "test", .args = &.{ "--", "a" }, .want = "fake: [test] [a]" },
+    // A Makefile beside a real project only fills gaps.
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ "Makefile", "test:\n" } }, .action = "test", .want = "fake: [test] [./...]" },
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ "Makefile", "test:\n" } }, .action = "test", .args = &.{ "--as", "make" }, .want = "fake: [test]\n" },
+    .{ .files = &.{ .{ "pyproject.toml", "" }, .{ "Makefile", "clean:\n" } }, .action = "clean", .want = "fake: [clean]" },
+    .{ .files = &.{ .{ "composer.json", "{}" }, .{ "Makefile", "first:\n" } }, .action = "build", .want = "PHP needs no building", .code = 2 },
     .{ .files = &.{.{ "go.mod", "module a\n" }}, .action = "build", .args = &.{"--release"}, .want = "no meaning for Go", .code = 2 },
 };
 
@@ -322,4 +351,54 @@ test "help, completions, cache and toolchain housekeeping" {
     try s.expect(&.{"cache"}, 0, "0 files");
     try s.expect(&.{ "toolchain", "install", "cobol" }, 2, "GRYNZ cannot install 'cobol'");
     try s.expect(&.{ "toolchain", "remove", "go" }, 2, "not installed by GRYNZ");
+}
+
+test "Makefiles in a repository with several projects" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("Makefile", "build: \n\tmake -C native\n");
+    try s.write("api/go.mod", "module api\n");
+    try s.write("api/Makefile", "build:\n");
+    try s.write("api/certificates/Makefile", "all:\n");
+    try s.write("docs/Makefile", "html:\n");
+    try s.write("native/Makefile", "all:\n");
+    try s.write("native/sub/Makefile", "all:\n");
+    // The top one calls the others, docs has nothing to offer, the certificates
+    // are an internal matter of api, and sub belongs to native.
+    const result = try s.run(&.{"graph"});
+    try testing.expectEqual(0, result.code);
+    try testing.expectEqualStrings("api Go\nnative Make\n", result.out);
+    _ = try position(result.err, "left out the Makefile or justfile in .");
+    try s.expect(&.{ "build", "--all" }, 0, "build: 2 ok");
+    try s.expect(&.{}, 0, "api Go\n");
+    try s.fakeTools(&all_tools, "[project.\"api/certificates\"]\necosystem = 'make'\n");
+    try s.expect(&.{ "build", "--all" }, 0, "ok api/certificates");
+    try s.fakeTools(&all_tools, "[project.\".\"]\necosystem = 'make'\n");
+    // Asked for by name, it also takes care of the Makefiles below it.
+    const all = try s.run(&.{ "build", "--all" });
+    _ = try position(all.out, "ok . ");
+    _ = try position(all.out, "build: 2 ok");
+}
+
+test ".NET, PHP and Ruby projects know their dependencies and versions" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("cs/App/App.csproj", "<TargetFramework>net9.0</TargetFramework><ProjectReference Include=\"..\\Lib\\Lib.csproj\" />");
+    try s.write("cs/Lib/Lib.csproj", "<TargetFramework>net8.0</TargetFramework>");
+    try s.write("php/app/composer.json", "{\"name\":\"x/app\",\"require\":{\"php\":\"^7.4|^8.2\",\"x/lib\":\"*\"}}");
+    try s.write("php/lib/composer.json", "{\"name\":\"x/lib\"}");
+    try s.write("rb/app/Gemfile", "ruby '~> 3.2'\ngem 'lib', path: '../lib'\n");
+    try s.write("rb/lib/Gemfile", "gemspec\n");
+    const graph = try s.run(&.{"graph"});
+    for ([_][]const u8{ "cs/App .NET\n  needs cs/Lib\n", "php/app PHP\n  needs php/lib\n", "rb/app Ruby\n  needs rb/lib\n" }) |text| _ = try position(graph.out, text);
+    const doctor = try s.run(&.{"doctor"});
+    try testing.expectEqual(1, doctor.code);
+    for ([_][]const u8{ "wants >=9.0 (App.csproj)", "wants ^7.4 || ^8.2 (composer.json)", "wants ~> 3.2 (Gemfile)", "grynz setup   installs dotnet >=9.0" }) |text| _ = try position(doctor.out, text);
+    // global.json decides, and any of the installed SDKs may fit.
+    try s.write("cs/global.json", "{\"sdk\":{\"version\":\"8.0.204\"}}");
+    try s.env.put("FAKE_VERSION", "8.0.210\n10.0.100");
+    const again = try s.run(&.{"doctor"});
+    _ = try position(again.out, "8.0.210, wants >=8.0.204 <8.0.300 (global.json)");
 }

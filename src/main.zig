@@ -84,4 +84,8 @@ test {
     _ = @import("changes.zig");
     _ = @import("ecosystems/gradle.zig");
     _ = @import("ecosystems/zig.zig");
+    _ = @import("ecosystems/dotnet.zig");
+    _ = @import("ecosystems/composer.zig");
+    _ = @import("ecosystems/bundler.zig");
+    _ = @import("ecosystems/make.zig");
 }

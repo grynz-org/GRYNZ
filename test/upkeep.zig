@@ -6,7 +6,7 @@ const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 const io = testing.io;
 
-const all_tools = [_][]const u8{ "cargo", "go", "gofmt", "golangci-lint", "npm", "pnpm", "uv", "poetry", "python", "zig", "cmake", "mvn", "gradle", "mix", "rebar3", "java", "javac", "cxx", "node" };
+const all_tools = [_][]const u8{ "cargo", "go", "gofmt", "golangci-lint", "npm", "pnpm", "uv", "poetry", "python", "zig", "cmake", "mvn", "gradle", "mix", "rebar3", "java", "javac", "cxx", "node", "dotnet", "php", "composer", "ruby", "bundle", "gem", "make", "just" };
 
 const Case = struct { files: []const [2][]const u8, argv: []const []const u8, want: []const u8, code: u8 = 0 };
 
@@ -37,6 +37,14 @@ const cases = [_]Case{
     .{ .files = &.{.{ "build.gradle", "spotless { kotlin { ktlint() } }" }}, .argv = &.{"lint"}, .want = "sets up a linter", .code = 2 },
     .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"eslint . --fix\"},\"devDependencies\":{\"eslint\":\"9\"}}" }}, .argv = &.{ "lint", "-n" }, .want = "eslint ." },
     .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"mine --fix\"}}" }}, .argv = &.{"lint"}, .want = "changes files", .code = 2 },
+    .{ .files = &.{.{ "A.csproj", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format] [--verify-no-changes]" },
+    .{ .files = &.{ .{ "A.csproj", "" }, .{ ".config/dotnet-tools.json", "{\"tools\":{\"csharpier\":{\"version\":\"1.0.1\"}}}" } }, .argv = &.{ "fmt", "--check" }, .want = "fake: [csharpier] [check] [.]" },
+    .{ .files = &.{ .{ "composer.json", "{\"require-dev\":{\"laravel/pint\":\"*\"}}" }, .{ "vendor/bin/pint", "" } }, .argv = &.{ "fmt", "--check" }, .want = "fake: [vendor/bin/pint] [--test]" },
+    // Laravel's "lint" reformats, so PHPStan is asked instead.
+    .{ .files = &.{ .{ "composer.json", "{\"scripts\":{\"lint\":\"pint\"}}" }, .{ "phpstan.neon", "" }, .{ "vendor/bin/phpstan", "" } }, .argv = &.{"lint"}, .want = "fake: [vendor/bin/phpstan] [analyse]" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ ".rubocop.yml", "" } }, .argv = &.{"lint"}, .want = "fake: [exec] [rubocop]\n" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ ".rubocop.yml", "" } }, .argv = &.{"fmt"}, .want = "fake: [exec] [rubocop] [--fix-layout]" },
+    .{ .files = &.{.{ "Makefile", "format-check:\nfmt:\n" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format-check]" },
     .{ .files = &.{.{ "mix.exs", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format] [--check-formatted]" },
     .{ .files = &.{.{ "rebar.config", "{project_plugins, [erlfmt]}." }}, .argv = &.{"fmt"}, .want = "fake: [fmt] [--write]" },
     .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "lint", "--check" }, .want = "--check does not apply", .code = 2 },

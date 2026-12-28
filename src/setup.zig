@@ -49,7 +49,7 @@ fn problems(ctx: *Context, w: workspace.Workspace, wanted: []const bool) Error![
                 continue;
             }
             if (need.requirement == null) continue;
-            const v = try toolchain.versionOf(ctx, tool) orelse continue;
+            const v = try toolchain.versionOf(ctx, tool, need) orelse continue;
             if (need.accepts(v) orelse true) continue;
             try list.append(ctx.arena, .{ .node = i, .need = need, .missing = false, .version = v });
         };

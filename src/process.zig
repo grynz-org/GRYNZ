@@ -255,6 +255,8 @@ pub fn environment(
         const old = map.get("PATH") orelse "";
         try map.put("PATH", try std.mem.join(ctx.arena, &.{std.fs.path.delimiter}, &.{ m.bin, old }));
         if (std.mem.eql(u8, m.name, "java")) try map.put("JAVA_HOME", std.fs.path.dirname(m.bin).?);
+        // Programs built with it look here for their runtime.
+        if (std.mem.eql(u8, m.name, "dotnet")) try map.put("DOTNET_ROOT", m.bin);
     }
     for (ctx.config.env) |v| try map.put(v.name, v.value);
     for (step_env) |v| try map.put(v.name, v.value);

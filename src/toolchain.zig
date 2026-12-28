@@ -1,6 +1,6 @@
 //! Installs toolchains under GRYNZ's own directory, from each project's
 //! official downloads. Nothing outside that directory changes, and every
-//! archive must match its published SHA-256 before it is unpacked.
+//! archive must match its published checksum before it is unpacked.
 //!
 //! Layout: <home>/toolchains/<name>/<version>/..., with the default version in
 //! <home>/toolchains/<name>/current. A project that asks for another installed
@@ -25,7 +25,13 @@ const arch = builtin.cpu.arch;
 
 const Kind = enum { zip, tar_gz, tar_xz };
 
-const Download = struct { version: []const u8, url: []const u8, sha256: []const u8, kind: Kind };
+const Download = struct {
+    version: []const u8,
+    url: []const u8,
+    /// SHA-256 or SHA-512, in hexadecimal.
+    checksum: []const u8,
+    kind: Kind,
+};
 
 const Source = struct {
     name: []const u8,
@@ -72,6 +78,12 @@ const sources = [_]Source{
         .tag_prefix = "v",
         .file = "cmake-{v}-" ++ (if (os == .macos) "macos-universal" else pick("windows", "", "linux") ++ "-" ++ (if (os == .windows) cpu("x86_64", "arm64") else cpu("x86_64", "aarch64"))) ++ archive_ext,
     }, .bin = if (os == .macos) "CMake.app/Contents/bin" else "bin" },
+    .{ .name = "dotnet", .about = ".NET SDK, for C#, F# and Visual Basic", .tool = &tools.dotnet, .find = findDotnet },
+    .{ .name = "just", .about = "just, for justfiles", .tool = &tools.just, .github = .{
+        .repository = "casey/just",
+        .tag_prefix = "",
+        .file = "just-{v}-" ++ cpu("x86_64", "aarch64") ++ "-" ++ pick("pc-windows-msvc", "apple-darwin", "unknown-linux-musl") ++ archive_ext,
+    } },
 };
 
 pub fn names(ctx: *Context) ![]const u8 {
@@ -167,7 +179,7 @@ fn choose(ctx: *Context, entry: Installed, need: eco.Need) Error!?Managed {
     const fallback = entry.default orelse if (system.found) null else entry.versions[0];
     if (need.requirement == null) return fallback;
     if (entry.default) |m| if (need.accepts(versions.parse(m.version).?.version) orelse return fallback) return m;
-    if (system.found) if (try versionOf(ctx, system)) |v| if (need.accepts(v) orelse return fallback) return null;
+    if (system.found) if (try versionOf(ctx, system, need)) |v| if (need.accepts(v) orelse return fallback) return null;
     for (entry.versions) |m| if (need.accepts(versions.parse(m.version).?.version) orelse return fallback) return m;
     return fallback;
 }
@@ -180,16 +192,41 @@ fn systemTool(ctx: *Context, spec: *const tools.Spec) !tools.Resolved {
     return tools.resolve(ctx, spec);
 }
 
+/// The version of an installed tool. When several are installed side by side,
+/// the newest that `need` accepts, else the newest.
+pub fn versionOf(ctx: *Context, tool: tools.Resolved, need: eco.Need) Error!?versions.Version {
+    return fitting(try versionsOf(ctx, tool), need);
+}
+
+pub fn fitting(list: []const versions.Version, need: eco.Need) ?versions.Version {
+    for (list) |v| if (need.accepts(v) orelse false) return v;
+    return if (list.len > 0) list[0] else null;
+}
+
 /// Asks a program for its version, once. It runs in a neutral directory, where
-/// nothing from the repository can influence it.
-pub fn versionOf(ctx: *Context, tool: tools.Resolved) Error!?versions.Version {
+/// nothing from the repository can influence it. Newest first.
+pub fn versionsOf(ctx: *Context, tool: tools.Resolved) Error![]const versions.Version {
     const key = try std.mem.join(ctx.arena, " ", tool.argv);
-    if (ctx.known_versions.get(key)) |v| return v;
+    if (ctx.known_versions.get(key)) |list| return list;
     std.Io.Dir.cwd().createDirPath(ctx.io, ctx.home) catch {};
     const argv = try std.mem.concat(ctx.arena, []const u8, &.{ tool.argv, tool.spec.version_args });
-    const v = if (process.capture(ctx, argv, ctx.home)) |text| versions.find(text) else null;
-    try ctx.known_versions.put(ctx.arena, key, v);
-    return v;
+    const list = try readVersions(ctx.arena, tool.spec, process.capture(ctx, argv, ctx.home) orelse "");
+    try ctx.known_versions.put(ctx.arena, key, list);
+    return list;
+}
+
+pub fn readVersions(arena: std.mem.Allocator, spec: *const tools.Spec, text: []const u8) ![]const versions.Version {
+    var list: std.ArrayList(versions.Version) = .empty;
+    if (spec.side_by_side) {
+        var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (lines.next()) |line| if (versions.find(line)) |v| try list.append(arena, v);
+        std.mem.sort(versions.Version, list.items, {}, struct {
+            fn newer(_: void, a: versions.Version, b: versions.Version) bool {
+                return a.order(b) == .gt;
+            }
+        }.newer);
+    } else if (versions.find(text)) |v| try list.append(arena, v);
+    return list.items;
 }
 
 /// `request` is "name" or "name@version". Makes that version the default.
@@ -223,7 +260,7 @@ pub fn installMatching(ctx: *Context, name: []const u8, wanted: ?[]const u8) Err
         ctx.out.print("{s} {s} is already installed\n", .{ name, download.version }) catch {};
         return download.version;
     }
-    if (download.sha256.len != 64) return ctx.fail(Exit.failure, "no usable checksum was published for {s}, so it was not installed", .{download.url});
+    if (download.checksum.len != 64 and download.checksum.len != 128) return ctx.fail(Exit.failure, "no usable checksum was published for {s}, so it was not installed", .{download.url});
 
     const cwd = std.Io.Dir.cwd();
     try removeAbandoned(ctx, dir);
@@ -237,9 +274,10 @@ pub fn installMatching(ctx: *Context, name: []const u8, wanted: ?[]const u8) Err
     ctx.note("downloading {s} {s} from {s}", .{ name, download.version, download.url });
     const archive = try ctx.join(&.{ work, "archive" });
     try fetchFile(ctx, download.url, archive);
-    const actual = sha256(ctx, archive) catch |err| return ctx.fail(Exit.failure, "cannot read the download: {t}", .{err});
-    if (!std.ascii.eqlIgnoreCase(&actual, download.sha256))
-        return ctx.fail(Exit.failure, "the download does not match its published checksum, so it was discarded.\n  expected {s}\n  received {s}", .{ download.sha256, actual });
+    const actual = (if (download.checksum.len == 128) hash(ctx, std.crypto.hash.sha2.Sha512, archive) else hash(ctx, std.crypto.hash.sha2.Sha256, archive)) catch |err|
+        return ctx.fail(Exit.failure, "cannot read the download: {t}", .{err});
+    if (!std.ascii.eqlIgnoreCase(actual, download.checksum))
+        return ctx.fail(Exit.failure, "the download does not match its published checksum, so it was discarded.\n  expected {s}\n  received {s}", .{ download.checksum, actual });
 
     ctx.note("checksum ok, unpacking", .{});
     unpack(ctx, archive, unpacked, download.kind) catch |err| return ctx.fail(Exit.failure, "cannot unpack {s}: {t}", .{ download.url, err });
@@ -372,11 +410,11 @@ fn showProgress(ctx: *Context, file: std.Io.File) std.Io.Cancelable!void {
     }
 }
 
-fn sha256(ctx: *Context, path: []const u8) ![64]u8 {
+fn hash(ctx: *Context, comptime Hash: type, path: []const u8) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(ctx.io, path, .{});
     defer file.close(ctx.io);
     var buffer: [64 * 1024]u8 = undefined;
-    var h: std.crypto.hash.sha2.Sha256 = .init(.{});
+    var h: Hash = .init(.{});
     while (true) {
         const n = file.readStreaming(ctx.io, &.{&buffer}) catch |err| switch (err) {
             error.EndOfStream => break,
@@ -385,7 +423,7 @@ fn sha256(ctx: *Context, path: []const u8) ![64]u8 {
         if (n == 0) break;
         h.update(buffer[0..n]);
     }
-    return std.fmt.bytesToHex(h.finalResult(), .lower);
+    return ctx.arena.dupe(u8, &std.fmt.bytesToHex(h.finalResult(), .lower));
 }
 
 fn unpack(ctx: *Context, archive: []const u8, into: []const u8, kind: Kind) !void {
@@ -396,7 +434,7 @@ fn unpack(ctx: *Context, archive: []const u8, into: []const u8, kind: Kind) !voi
     const buffer = try ctx.arena.alloc(u8, 256 * 1024);
     var reader = file.reader(ctx.io, buffer);
     switch (kind) {
-        // The archive's SHA-256 has already been checked; std cannot verify the
+        // The archive's checksum has already been checked; std cannot verify the
         // per-file checksums yet and panics when asked to.
         .zip => try std.zip.extract(dir, &reader, .{}),
         .tar_gz => {
@@ -459,7 +497,7 @@ fn findZig(ctx: *Context, wanted: ?[]const u8) Error!Download {
     for (index.object.keys(), index.object.values()) |version, release| {
         const url = string(release, &.{ platform, "tarball" });
         if (url.len == 0 or !matches(wanted, version) or !best.better(version)) continue;
-        found = .{ .version = version, .url = url, .sha256 = string(release, &.{ platform, "shasum" }), .kind = if (os == .windows) .zip else .tar_xz };
+        found = .{ .version = version, .url = url, .checksum = string(release, &.{ platform, "shasum" }), .kind = if (os == .windows) .zip else .tar_xz };
     }
     return found orelse noMatch(ctx, "Zig", wanted);
 }
@@ -482,7 +520,7 @@ fn findGo(ctx: *Context, wanted: ?[]const u8) Error!Download {
             found = .{
                 .version = version[2..],
                 .url = try ctx.print("https://go.dev/dl/{s}", .{string(file, &.{"filename"})}),
-                .sha256 = string(file, &.{"sha256"}),
+                .checksum = string(file, &.{"sha256"}),
                 .kind = if (os == .windows) .zip else .tar_gz,
             };
         }
@@ -513,7 +551,7 @@ fn findNode(ctx: *Context, wanted: ?[]const u8) Error!Download {
         var words = std.mem.tokenizeScalar(u8, line, ' ');
         const sum = words.next() orelse continue;
         if (!std.mem.eql(u8, words.next() orelse "", file)) continue;
-        return .{ .version = v[1..], .url = try ctx.print("https://nodejs.org/dist/{s}/{s}", .{ v, file }), .sha256 = sum, .kind = if (os == .windows) .zip else .tar_gz };
+        return .{ .version = v[1..], .url = try ctx.print("https://nodejs.org/dist/{s}/{s}", .{ v, file }), .checksum = sum, .kind = if (os == .windows) .zip else .tar_gz };
     }
     return noMatch(ctx, "Node.js", wanted);
 }
@@ -532,7 +570,7 @@ fn findPython(ctx: *Context, wanted: ?[]const u8) Error!Download {
         // Pre-releases are written 3.15.0a2, without a dash.
         if (std.mem.indexOfNone(u8, version, "0123456789.") != null) continue;
         if (!matches(wanted, version) or !best.better(version)) continue;
-        found = .{ .version = version, .url = string(asset, &.{"browser_download_url"}), .sha256 = digest(asset), .kind = .tar_gz };
+        found = .{ .version = version, .url = string(asset, &.{"browser_download_url"}), .checksum = digest(asset), .kind = .tar_gz };
     }
     return found orelse noMatch(ctx, "Python", wanted);
 }
@@ -564,7 +602,7 @@ fn findJava(ctx: *Context, wanted: ?[]const u8) Error!Download {
     return .{
         .version = try ctx.print("{f}", .{v}),
         .url = string(item, &.{ "binary", "package", "link" }),
-        .sha256 = string(item, &.{ "binary", "package", "checksum" }),
+        .checksum = string(item, &.{ "binary", "package", "checksum" }),
         .kind = if (os == .windows) .zip else .tar_gz,
     };
 }
@@ -581,7 +619,7 @@ fn findKotlin(ctx: *Context, wanted: ?[]const u8) Error!Download {
         const file = try ctx.print("kotlin-compiler-{s}.zip", .{tag[1..]});
         for (assets.array.items) |asset| {
             if (!std.mem.eql(u8, string(asset, &.{"name"}), file) or !best.better(tag)) continue;
-            found = .{ .version = tag[1..], .url = string(asset, &.{"browser_download_url"}), .sha256 = digest(asset), .kind = .zip };
+            found = .{ .version = tag[1..], .url = string(asset, &.{"browser_download_url"}), .checksum = digest(asset), .kind = .zip };
         }
     }
     return found orelse noMatch(ctx, "Kotlin", wanted);
@@ -604,12 +642,51 @@ fn findGithub(ctx: *Context, name: []const u8, source: Github, wanted: ?[]const 
             found = .{
                 .version = version,
                 .url = string(asset, &.{"browser_download_url"}),
-                .sha256 = digest(asset),
+                .checksum = digest(asset),
                 .kind = if (std.mem.endsWith(u8, file, ".zip")) .zip else .tar_gz,
             };
         }
     }
     return found orelse noMatch(ctx, name, wanted);
+}
+
+/// Microsoft keeps one index per release line. For an open range such as ">=8.0"
+/// this takes the line it names: programs for .NET 8 do not start with only a
+/// newer runtime installed.
+fn findDotnet(ctx: *Context, wanted: ?[]const u8) Error!Download {
+    const base = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/";
+    const line = if (versions.parse(std.mem.trimStart(u8, wanted orelse "", "<>=^~ "))) |p|
+        try ctx.print("{d}.{d}", .{ p.version.major, p.version.minor })
+    else line: {
+        const index = toml.get(try fetchJson(ctx, base ++ "releases-index.json"), &.{"releases-index"}) orelse return noMatch(ctx, ".NET", wanted);
+        if (index != .array) return noMatch(ctx, ".NET", wanted);
+        var best: Best = .{};
+        var found: ?[]const u8 = null;
+        for (index.array.items) |entry| {
+            const version = string(entry, &.{"channel-version"});
+            if (!std.mem.eql(u8, string(entry, &.{"support-phase"}), "active") or !std.mem.eql(u8, string(entry, &.{"release-type"}), "lts")) continue;
+            if (best.better(version)) found = version;
+        }
+        break :line found orelse return noMatch(ctx, ".NET", wanted);
+    };
+    const releases = toml.get(try fetchJson(ctx, try ctx.print(base ++ "{s}/releases.json", .{line})), &.{"releases"}) orelse return noMatch(ctx, ".NET", wanted);
+    const file_name = try ctx.print("dotnet-sdk-{s}-{s}{s}", .{ pick("win", "osx", "linux"), cpu("x64", "arm64"), archive_ext });
+    var best: Best = .{};
+    var found: ?Download = null;
+    if (releases != .array) return noMatch(ctx, ".NET", wanted);
+    for (releases.array.items) |release| {
+        const sdks = toml.get(release, &.{"sdks"}) orelse continue;
+        if (sdks == .array) for (sdks.array.items) |sdk| {
+            const version = string(sdk, &.{"version"});
+            const files = toml.get(sdk, &.{"files"}) orelse continue;
+            if (files != .array or !matches(wanted, version)) continue;
+            for (files.array.items) |file| {
+                if (!std.mem.eql(u8, string(file, &.{"name"}), file_name) or !best.better(version)) continue;
+                found = .{ .version = version, .url = string(file, &.{"url"}), .checksum = string(file, &.{"hash"}), .kind = if (os == .windows) .zip else .tar_gz };
+            }
+        };
+    }
+    return found orelse noMatch(ctx, ".NET", wanted);
 }
 
 /// Rust is managed by rustup everywhere, and a second copy would only confuse
@@ -629,8 +706,8 @@ fn installRust(ctx: *Context, wanted: ?[]const u8) Error!void {
     const path = try ctx.join(&.{ dir, if (os == .windows) "rustup-init.exe" else "rustup-init" });
     ctx.note("downloading {s}", .{url});
     try fetchFile(ctx, url, path);
-    const actual = sha256(ctx, path) catch |err| return ctx.fail(Exit.failure, "cannot read the download: {t}", .{err});
-    if (sums.len < 64 or !std.ascii.eqlIgnoreCase(&actual, sums[0..64]))
+    const actual = hash(ctx, std.crypto.hash.sha2.Sha256, path) catch |err| return ctx.fail(Exit.failure, "cannot read the download: {t}", .{err});
+    if (sums.len < 64 or !std.ascii.eqlIgnoreCase(actual, sums[0..64]))
         return ctx.fail(Exit.failure, "rustup-init does not match its published checksum, so it was discarded", .{});
     if (os != .windows) cwd.setFilePermissions(ctx.io, path, .executable_file, .{}) catch |err|
         return ctx.fail(Exit.failure, "cannot make rustup-init executable: {t}", .{err});
