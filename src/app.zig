@@ -19,7 +19,8 @@ const Error = @import("context.zig").Error;
 const Plan = plans.Plan;
 const Status = process.Status;
 
-pub const version = "0.7.0-alpha";
+/// Set once, in build.zig.zon.
+pub const version = @import("build_info").version;
 
 pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
     const options = try cli.parse(ctx, argv);

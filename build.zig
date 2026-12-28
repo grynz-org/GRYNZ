@@ -1,4 +1,5 @@
 const std = @import("std");
+const manifest = @import("build.zig.zon");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -16,6 +17,9 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
         }),
     });
+    const build_info = b.addOptions();
+    build_info.addOption([]const u8, "version", manifest.version);
+    exe.root_module.addOptions("build_info", build_info);
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
