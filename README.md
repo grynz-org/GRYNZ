@@ -159,4 +159,4 @@ Keep proposed changes focused, update relevant language documentation, and disti
 
 ## License
 
-The repository currently carries **CC BY-NC-ND 4.0**, with the restrictions stated in [LICENSE.md](LICENSE.md). Read those terms before using or redistributing the code. This README does not change the license or grant additional permissions.
+GRYNZ is licensed under the [Apache License 2.0](LICENSE).
