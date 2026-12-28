@@ -63,17 +63,35 @@ pub fn check(ctx: *Context, plan: Plan) Error!void {
     }
 }
 
+/// Everything a plan needs before its first step.
+pub fn prepare(ctx: *Context, plan: Plan) Error!void {
+    if (plan.managed) |list| ctx.managed = list;
+    const cwd = std.Io.Dir.cwd();
+    for ([_]?[]const u8{ plan.scratch, plan.dir }) |maybe| if (maybe) |dir| cwd.createDirPath(ctx.io, dir) catch |err|
+        return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
+    for (plan.files) |file| {
+        if (std.fs.path.dirname(file.path)) |dir| cwd.createDirPath(ctx.io, dir) catch |err|
+            return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
+        cwd.writeFile(ctx.io, .{ .sub_path = file.path, .data = file.data, .flags = .{ .exclusive = true } }) catch |err| {
+            if (err != error.PathAlreadyExists) return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ file.path, err });
+        };
+    }
+}
+
+/// The step with its real program, which may not have existed until now.
+pub fn ready(ctx: *Context, step: Step) Error!Step {
+    const locate = step.locate orelse return step;
+    return locate.find(ctx, step, locate);
+}
+
 /// Runs each step in order and stops at the first one that fails.
 pub fn run(ctx: *Context, plan: Plan) Error!Status {
     try check(ctx, plan);
-    if (plan.managed) |list| ctx.managed = list;
     defer if (plan.scratch) |dir| std.Io.Dir.cwd().deleteTree(ctx.io, dir) catch {};
-    if (plan.scratch) |dir| {
-        std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|
-            return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
-    }
+    try prepare(ctx, plan);
     var result: Status = .ok;
-    for (plan.steps) |step| {
+    for (plan.steps) |planned| {
+        const step = try ready(ctx, planned);
         const status = if (step.must_be_silent) try runSilent(ctx, step, .stdout()) else status: {
             var child = try spawn(ctx, step, .{});
             break :status try wait(ctx, &child);
@@ -167,12 +185,8 @@ fn spawnLogged(ctx: *Context, step: Step, log: std.Io.File, extra_env: []const @
 /// Like `run`, but sends both output streams to `log` and closes stdin, because
 /// several plans may be running at once.
 pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
-    if (plan.managed) |list| ctx.managed = list;
     defer if (plan.scratch) |dir| std.Io.Dir.cwd().deleteTree(ctx.io, dir) catch {};
-    if (plan.scratch) |dir| {
-        std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|
-            return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
-    }
+    try prepare(ctx, plan);
     // Tools turn colors off when they do not see a terminal.
     const color: []const @import("plan.zig").EnvVar = if (ctx.color) &.{
         .{ .name = "CLICOLOR_FORCE", .value = "1" },
@@ -180,7 +194,8 @@ pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
         .{ .name = "CARGO_TERM_COLOR", .value = "always" },
     } else &.{};
     var result: Status = .ok;
-    for (plan.steps) |step| {
+    for (plan.steps) |planned| {
+        const step = try ready(ctx, planned);
         const status = if (step.must_be_silent) try runSilent(ctx, step, log) else status: {
             var child = try spawnLogged(ctx, step, log, color);
             break :status try wait(ctx, &child);

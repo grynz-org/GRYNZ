@@ -5,6 +5,7 @@
 const std = @import("std");
 const tools = @import("tools.zig");
 const Context = @import("context.zig").Context;
+const Error = @import("context.zig").Error;
 const Managed = @import("context.zig").Managed;
 
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
@@ -18,10 +19,28 @@ pub const Step = struct {
     /// For checkers that report problems but still exit with success, such as
     /// `gofmt -l`: any output counts as a failure.
     must_be_silent: bool = false,
+    /// For programs whose path is only known once the steps before have run.
+    locate: ?Locate = null,
 
     pub fn argv(step: Step, arena: std.mem.Allocator) ![]const []const u8 {
         return std.mem.concat(arena, []const u8, &.{ step.tool.argv, step.args });
     }
+};
+
+pub const Locate = struct {
+    /// Returns the step with its real program.
+    find: *const fn (*Context, Step, Locate) Error!Step,
+    /// The program asked for, when there may be several.
+    name: ?[]const u8 = null,
+    mode: []const u8 = "",
+};
+
+/// A file to create before the first step. An existing one is left alone.
+pub const File = struct {
+    path: []const u8,
+    data: []const u8 = "",
+    /// Not worth mentioning, because no person will look at it.
+    internal: bool = false,
 };
 
 pub const Plan = struct {
@@ -32,6 +51,9 @@ pub const Plan = struct {
     scratch: ?[]const u8 = null,
     /// Installed toolchains the project uses; null keeps the current ones.
     managed: ?[]const Managed = null,
+    /// Directory to create first.
+    dir: ?[]const u8 = null,
+    files: []const File = &.{},
     /// Absolute paths of build output to delete after the steps.
     remove: []const []const u8 = &.{},
     /// Run the remaining steps after one fails, to report everything at once.
@@ -109,6 +131,10 @@ pub fn writeJson(ctx: *Context, js: *std.json.Stringify, plan: Plan) !void {
         try js.write(step.must_be_silent);
         try js.endObject();
     }
+    try js.endArray();
+    try js.objectField("create");
+    try js.beginArray();
+    for (plan.files) |file| if (!file.internal) try js.write(file.path);
     try js.endArray();
     try js.objectField("delete");
     try js.write(plan.remove);

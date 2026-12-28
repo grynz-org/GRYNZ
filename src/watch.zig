@@ -48,10 +48,8 @@ pub fn loop(ctx: *Context, dir: []const u8, caller: anytype) Error!process.Statu
         defer if (plan) |p| cleanup(ctx, p);
         if (plan) |p| {
             try process.check(ctx, p);
-            if (p.managed) |list| ctx.managed = list;
-            if (p.scratch) |s| std.Io.Dir.cwd().createDirPath(ctx.io, s) catch |err|
-                return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ s, err });
-            running = try process.Tree.spawn(ctx, p.steps[0]);
+            try process.prepare(ctx, p);
+            running = try process.Tree.spawn(ctx, try process.ready(ctx, p.steps[0]));
         }
         var active = running != null;
         while (true) {
@@ -62,7 +60,7 @@ pub fn loop(ctx: *Context, dir: []const u8, caller: anytype) Error!process.Statu
             if (active) if (running.?.finished(ctx)) |status| {
                 step += 1;
                 if (status.success() and step < plan.?.steps.len) {
-                    running = try process.Tree.spawn(ctx, plan.?.steps[step]);
+                    running = try process.Tree.spawn(ctx, try process.ready(ctx, plan.?.steps[step]));
                 } else {
                     active = false;
                     const text = if (status.success()) ctx.style(.green, "ok") else ctx.style(.red, try ctx.print("failed ({d})", .{status.shellCode()}));

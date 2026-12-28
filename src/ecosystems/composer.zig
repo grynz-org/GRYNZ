@@ -73,6 +73,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
                 if (r.args.len > 0) return ctx.fail(Exit.usage, "PHP's web server takes no arguments for the program", .{});
                 return eco.single(ctx, r, &tools.php, &.{&.{ "-S", "localhost:8000", "-t", "public" }}, "PHP's own web server, for public/index.php");
             }
+            if (try ctx.existsIn(r.dir, "main.php")) return eco.single(ctx, r, &tools.php, &.{ &.{"main.php"}, r.args }, "the conventional entry file");
         },
         .build => return ctx.inapplicable("PHP needs no building, and composer.json has no build script", .{}),
         .clean => return ctx.inapplicable("composer.json has no clean script. List what the build produces as  outputs  in grynz.toml to have it deleted", .{}),

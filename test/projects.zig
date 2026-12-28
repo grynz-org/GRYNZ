@@ -30,6 +30,7 @@ const cases = [_]Case{
     .{ .files = &.{.{ "build.zig", "" }}, .action = "test", .want = "does not define a \"test\" step", .code = 2 },
     .{ .files = &.{.{ "CMakeLists.txt", "" }}, .action = "test", .want = "fake: [--test-dir] [build] [-C] [Debug]" },
     .{ .files = &.{.{ "pom.xml", "spring-boot-maven-plugin" }}, .action = "run", .want = "fake: [spring-boot:run]" },
+    .{ .files = &.{.{ "pom.xml", "exec-maven-plugin" }}, .action = "run", .args = &.{ "--", "a b", "c" }, .want = "fake: [--quiet] [compile] [exec:java] [-Dexec.args='a b' 'c']" },
     .{ .files = &.{.{ "build.gradle.kts", "plugins { application }" }}, .action = "run", .args = &.{ "--", "a b" }, .want = "fake: [run] [--args='a b']" },
     .{ .files = &.{.{ "build.gradle", "id 'application'" }}, .action = "run", .args = &.{ "--", "it's" }, .want = "fake: [run] [--args=\"it's\"]" },
     .{ .files = &.{.{ "mix.exs", "{:phoenix, \"~> 1.7\"}" }}, .action = "run", .want = "fake: [phx.server]" },
@@ -401,4 +402,30 @@ test ".NET, PHP and Ruby projects know their dependencies and versions" {
     try s.env.put("FAKE_VERSION", "8.0.210\n10.0.100");
     const again = try s.run(&.{"doctor"});
     _ = try position(again.out, "8.0.210, wants >=8.0.204 <8.0.300 (global.json)");
+}
+
+test "CMake programs are found through its file API" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("CMakeLists.txt", "");
+    try s.expect(&.{"run"}, 1, "CMake did not report what it built");
+    try testing.expect(s.exists("build/.cmake/api/v1/query/codemodel-v2"));
+
+    const reply = "build/.cmake/api/v1/reply/";
+    const a = s.arena.allocator();
+    try s.write(reply ++ "index-1.json", "{\"reply\":{\"codemodel-v2\":{\"jsonFile\":\"old.json\"}}}");
+    try s.write(reply ++ "index-2.json", "{\"reply\":{\"codemodel-v2\":{\"jsonFile\":\"m.json\"}}}");
+    // Visual Studio describes every configuration, single ones just their own.
+    try s.write(reply ++ "m.json", "{\"configurations\":[{\"name\":\"Release\",\"targets\":[{\"jsonFile\":\"none.json\"}]},{\"name\":\"Debug\",\"targets\":[{\"jsonFile\":\"lib.json\"},{\"jsonFile\":\"app.json\"},{\"jsonFile\":\"dep.json\"}]}]}");
+    try s.write(reply ++ "lib.json", "{\"name\":\"lib\",\"type\":\"STATIC_LIBRARY\"}");
+    const target = "{{\"name\":\"{s}\",\"type\":\"EXECUTABLE\",\"paths\":{{\"source\":\"{s}\"}},\"artifacts\":[{{\"path\":{f}}}]}}";
+    const fake = std.json.fmt(@import("paths").fake, .{});
+    try s.write(reply ++ "app.json", try std.fmt.allocPrint(a, target, .{ "app", ".", fake }));
+    try s.write(reply ++ "dep.json", try std.fmt.allocPrint(a, target, .{ "protoc", "build/_deps/protobuf", fake }));
+    try s.expect(&.{ "run", "--", "x y" }, 0, "fake: [x y]\n");
+    try s.expect(&.{ "run", "--bin", "protoc" }, 0, "[--target] [protoc]\nfake:\n");
+    try s.expect(&.{ "run", "--bin", "nope" }, 2, "builds no program called 'nope'");
+    try s.write(reply ++ "dep.json", try std.fmt.allocPrint(a, target, .{ "tool", "tools", fake }));
+    try s.expect(&.{"run"}, 2, "Pick one with --bin: app, tool");
 }

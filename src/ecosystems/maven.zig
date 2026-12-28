@@ -33,15 +33,23 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             const pom = try ctx.readIn(r.dir, "pom.xml");
             if (eco.contains(pom, "spring-boot-maven-plugin")) break :goal &.{"spring-boot:run"};
             if (eco.contains(pom, "quarkus-maven-plugin")) break :goal &.{"quarkus:dev"};
-            if (eco.contains(pom, "exec-maven-plugin")) break :goal &.{"exec:java"};
-            return ctx.inapplicable("pom.xml has no plugin that runs the application (Spring Boot, Quarkus or exec-maven-plugin)", .{});
+            if (eco.contains(pom, "exec-maven-plugin") or eco.contains(pom, "<exec.mainClass>")) break :goal &.{ "--quiet", "compile", "exec:java" };
+            return ctx.inapplicable("pom.xml does not say how to run the application (Spring Boot, Quarkus, exec-maven-plugin or an exec.mainClass property)", .{});
         },
     };
-    if (r.action == .run and r.args.len > 0)
-        return ctx.fail(Exit.usage, "Maven has no common way to pass program arguments. Use the plugin's own property, or [commands] in grynz.toml", .{});
+    var arguments = r.args;
+    if (r.action == .run and r.args.len > 0) {
+        const property = if (std.mem.eql(u8, goal[0], "spring-boot:run"))
+            "spring-boot.run.arguments"
+        else if (std.mem.eql(u8, goal[0], "quarkus:dev"))
+            "quarkus.args"
+        else
+            "exec.args";
+        arguments = try ctx.arena.dupe([]const u8, &.{try ctx.print("-D{s}={s}", .{ property, try eco.quoteAll(ctx, r.args, "Maven") })});
+    }
     return .one(ctx.arena, .{
         .tool = try eco.wrapper(ctx, r.dir, "mvnw", &tools.maven),
-        .args = try std.mem.concat(ctx.arena, []const u8, &.{ goal, r.args }),
+        .args = try std.mem.concat(ctx.arena, []const u8, &.{ goal, arguments }),
         .cwd = r.dir,
     }, "pom.xml");
 }

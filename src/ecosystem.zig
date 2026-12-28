@@ -618,3 +618,14 @@ pub fn projectTool(ctx: *Context, name: []const u8, path: ?[]const u8) !tools.Re
     spec.hint = .{ .windows = "grynz deps", .macos = "grynz deps", .linux = "grynz deps" };
     return .{ .label = name, .argv = try ctx.arena.dupe([]const u8, &.{path orelse name}), .found = path != null, .spec = spec };
 }
+
+/// One text holding all arguments, for tools that split it again themselves.
+pub fn quoteAll(ctx: *Context, args: []const []const u8, tool: []const u8) Error![]const u8 {
+    var w: std.Io.Writer.Allocating = .init(ctx.arena);
+    for (args, 0..) |arg, i| {
+        const quote: u8 = if (!contains(arg, "'")) '\'' else '"';
+        if (quote == '"' and contains(arg, "\"")) return ctx.fail(Exit.usage, "{s} cannot pass an argument that has both kinds of quotes: {s}", .{ tool, arg });
+        w.writer.print("{s}{c}{s}{c}", .{ if (i > 0) " " else "", quote, arg, quote }) catch return error.OutOfMemory;
+    }
+    return w.written();
+}
