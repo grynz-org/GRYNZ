@@ -1,0 +1,19 @@
+{
+    "version": "@VERSION@",
+    "description": "One command to build, run and test projects in many languages",
+    "homepage": "https://github.com/grynz-org/GRYNZ",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "@URL@/grynz-@VERSION@-x86_64-windows.zip",
+            "hash": "@SHA256:x86_64-windows@",
+            "extract_dir": "grynz-@VERSION@-x86_64-windows"
+        },
+        "arm64": {
+            "url": "@URL@/grynz-@VERSION@-aarch64-windows.zip",
+            "hash": "@SHA256:aarch64-windows@",
+            "extract_dir": "grynz-@VERSION@-aarch64-windows"
+        }
+    },
+    "bin": "grynz.exe"
+}

@@ -271,6 +271,7 @@ src/
   setup.zig                    preparing a cloned repository
   changes.zig                  what git says has changed
 test/                          command-line tests, with a fake compiler
+packaging/                     Scoop, Homebrew and winget files, filled in for each release
 docs/                          the website, a separate repository (submodule)
 ```
 

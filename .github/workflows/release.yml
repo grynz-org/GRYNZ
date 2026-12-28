@@ -66,6 +66,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Draft the release
         run: |
           gh run download "$GITHUB_RUN_ID" --dir parts
@@ -74,3 +75,10 @@ jobs:
           test "$(ls | wc -l)" -eq 6
           sha256sum * > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag --generate-notes --title "GRYNZ $GITHUB_REF_NAME" *
+      # For Scoop, Homebrew and winget. Submitting them is a separate, manual step.
+      - run: packaging/render.sh "${GITHUB_REF_NAME#v}" dist/SHA256SUMS packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          if-no-files-found: error

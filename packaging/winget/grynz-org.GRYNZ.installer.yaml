@@ -1,0 +1,19 @@
+PackageIdentifier: grynz-org.GRYNZ
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+Installers:
+  - Architecture: x64
+    InstallerUrl: @URL@/grynz-@VERSION@-x86_64-windows.zip
+    InstallerSha256: @SHA256:x86_64-windows@
+    NestedInstallerFiles:
+      - RelativeFilePath: grynz-@VERSION@-x86_64-windows\grynz.exe
+        PortableCommandAlias: grynz
+  - Architecture: arm64
+    InstallerUrl: @URL@/grynz-@VERSION@-aarch64-windows.zip
+    InstallerSha256: @SHA256:aarch64-windows@
+    NestedInstallerFiles:
+      - RelativeFilePath: grynz-@VERSION@-aarch64-windows\grynz.exe
+        PortableCommandAlias: grynz
+ManifestType: installer
+ManifestVersion: 1.6.0

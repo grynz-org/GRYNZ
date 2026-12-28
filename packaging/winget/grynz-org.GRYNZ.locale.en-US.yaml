@@ -1,0 +1,16 @@
+PackageIdentifier: grynz-org.GRYNZ
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: grynz-org
+PackageName: GRYNZ
+PackageUrl: https://github.com/grynz-org/GRYNZ
+License: Apache-2.0
+LicenseUrl: https://github.com/grynz-org/GRYNZ/blob/main/LICENSE
+ShortDescription: One command to build, run and test projects in many languages
+Moniker: grynz
+Tags:
+  - build
+  - cli
+  - toolchain
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
