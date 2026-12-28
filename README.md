@@ -99,12 +99,12 @@ grynz --version
 
 ## Build GRYNZ from source
 
-Use a Zig compiler compatible with this codebase's Zig 0.16 APIs. The manifest declares a minimum version of `0.16.0`; the implementation uses `std.Io` and `std.process.Init`.
+Use Zig **0.17.1** or newer in the 0.17 series; the manifest declares it as the minimum version.
 
 ```sh
 git clone --recurse-submodules https://github.com/grynz-org/GRYNZ.git
 cd GRYNZ
-zig build -Doptimize=ReleaseFast
+zig build -Doptimize=safe
 zig build run -- --version
 ```
 

@@ -3,6 +3,9 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Release binaries ship without debug info; pass -Dstrip=false to keep it.
+    const strip = b.option(bool, "strip", "Omit debug info (default: true in release modes)") orelse
+        (optimize != .debug);
 
     const exe = b.addExecutable(.{
         .name = "grynz",
@@ -10,18 +13,12 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
         }),
     });
-
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
     b.step("run", "Run Grynz").dependOn(&run_cmd.step);
 }
-
-// zig build -Doptimize=ReleaseFast -Dtarget=x86_64-linux-musl --prefix .\zig-out\bin\linux
-// zig build -Doptimize=ReleaseFast -Dtarget=x86_64-windows-msvc --prefix .\zig-out\bin\windows
-// zig build -Doptimize=ReleaseFast -Dtarget=aarch64-macos --prefix .\zig-out\bin\macos 
