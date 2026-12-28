@@ -1,32 +1,32 @@
 const std = @import("std");
-const utils = @import("../utils.zig");
+const lang = @import("../languages.zig");
+const tools = @import("../tools.zig");
+const Context = @import("../context.zig").Context;
+const Error = @import("../context.zig").Error;
+const Plan = @import("../plan.zig").Plan;
 
-pub fn compileC(allocator: std.mem.Allocator, io: std.Io, file: []const u8, output_dir: ?[]const u8) !void {
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
+pub const language: lang.Language = .{
+    .id = "c",
+    .name = "C",
+    .build_ext = &.{".c"},
+    .run_ext = &.{".c"},
+    .build = build,
+    .run = run,
+    .tools = &.{&tools.cc},
+};
 
-    try args.append(allocator, "gcc");
-    try args.append(allocator, file);
-    try args.append(allocator, "-o");
+fn build(ctx: *Context, request: lang.Request) Error!Plan {
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.cc),
+        .args = try lang.concat(ctx, &.{
+            &.{ request.file, "-o", try lang.output(ctx, request, lang.exe_suffix) },
+            if (request.release) &.{"-O2"} else &.{},
+            try ctx.config.flags(ctx.arena, "c"),
+            request.args,
+        }),
+    }, "compiles one file to a native executable");
+}
 
-    // Construct output path
-    const filename = std.fs.path.basename(file);
-    const dot_index = std.mem.lastIndexOfScalar(u8, filename, '.') orelse filename.len;
-    const name = filename[0..dot_index];
-
-    if (output_dir) |dir| {
-        // Join directory with filename
-        const output = try std.fs.path.join(allocator, &.{ dir, name });
-        defer allocator.free(output);
-        try args.append(allocator, output);
-
-        // Spawn the process
-        try utils.executeCommand(allocator, io, args.items);
-    } else {
-        // Just use filename in current directory
-        try args.append(allocator, name);
-
-        // Spawn the process
-        try utils.executeCommand(allocator, io, args.items);
-    }
+fn run(ctx: *Context, request: lang.Request) Error!Plan {
+    return lang.compileAndRun(ctx, request, build);
 }

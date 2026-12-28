@@ -1,75 +1,53 @@
 const std = @import("std");
-const utils = @import("../utils.zig");
+const lang = @import("../languages.zig");
+const tools = @import("../tools.zig");
+const process = @import("../process.zig");
+const version = @import("../version.zig");
+const Context = @import("../context.zig").Context;
+const Error = @import("../context.zig").Error;
+const Plan = @import("../plan.zig").Plan;
 
-pub fn compileTypescript(allocator: std.mem.Allocator, io: std.Io, file: []const u8, output_dir: ?[]const u8, printWarning: bool) !void {
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
+pub const language: lang.Language = .{
+    .id = "typescript",
+    .name = "TypeScript",
+    .build_ext = &.{ ".ts", ".mts", ".cts" },
+    .run_ext = &.{ ".ts", ".mts", ".cts" },
+    .build = build,
+    .run = run,
+    .tools = &.{ &tools.node, &tools.tsc },
+};
 
-    // Print the warning only if `printWarning` is true
-    if (printWarning) {
-        std.debug.print(
-            \\Warning: You will have to manually run the compiled JavaScript file using `node`.
-            \\
-            , .{});
-    }
-    
-    try args.append(allocator, "tsc");
-    try args.append(allocator, file);
-
-    // If output_dir is provided, add the --outDir flag
-    if (output_dir) |dir| {
-        try args.append(allocator, "--outDir");
-        try args.append(allocator, dir);
-    }
-
-    // Spawn the process
-    try utils.executeCommand(allocator, io, args.items);
+fn build(ctx: *Context, request: lang.Request) Error!Plan {
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.tsc),
+        .args = try lang.concat(ctx, &.{
+            &.{request.file},
+            if (request.out) |dir| &.{ "--outDir", dir } else &.{},
+            try ctx.config.flags(ctx.arena, "typescript"),
+            request.args,
+        }),
+    }, "type-checks and compiles to JavaScript");
 }
 
-pub fn runTypescript(allocator: std.mem.Allocator, io: std.Io, file: []const u8, remaining_args: []const []const u8) !void {
-    // parse --out flag
-    const output_dir = try utils.parseOutputDir(remaining_args);
-
-    if (output_dir) |dir| {
-        std.debug.print(
-            \\Warning: A JavaScript file will be created in the specified output directory: {s}
-            \\
-            , .{dir});
-    } else {
-        std.debug.print(
-            \\Warning: A JavaScript file will be created in the same directory as your TypeScript file.
-            \\
-            , .{});
+fn run(ctx: *Context, request: lang.Request) Error!Plan {
+    const args = try lang.concat(ctx, &.{ &.{request.file}, request.args });
+    const overridden = try ctx.config.tool(ctx.arena, tools.typescript.id) != null;
+    if (!overridden) {
+        const node = try tools.resolve(ctx, &tools.node);
+        if (node.found and runsTypeScript(ctx, node)) return .one(ctx.arena, .{
+            .tool = node,
+            .args = args,
+        }, "this Node.js version runs TypeScript directly (types are stripped, not checked)");
     }
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.typescript),
+        .args = args,
+    }, "runs through a TypeScript runtime (types are not checked)");
+}
 
-    // Compile the TypeScript file
-    try compileTypescript(allocator, io, file, output_dir, false);
-
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
-
-    const filename = std.fs.path.basename(file);
-    const dot_index = std.mem.lastIndexOfScalar(u8, filename, '.') orelse filename.len;
-
-    // Construct the JavaScript file name
-    const js_file = try std.mem.concat(allocator, u8, &.{
-        filename[0..dot_index],
-        ".js",
-    });
-    defer allocator.free(js_file);
-
-    // Construct the path to the compiled JavaScript file
-    const js_path = if (output_dir) |dir|
-        try std.fs.path.join(allocator, &.{ dir, js_file })
-    else
-        try std.fs.path.join(allocator, &.{ std.fs.path.dirname(file) orelse ".", js_file });
-
-    defer allocator.free(js_path);
-
-    // Run the compiled JavaScript file using Node
-    try args.append(allocator, "node");
-    try args.append(allocator, js_path);
-
-    // Spawn the process
-    try utils.executeCommand(allocator, io, args.items);
+/// Type stripping is on by default from Node.js 22.18 and 23.6.
+fn runsTypeScript(ctx: *Context, node: tools.Resolved) bool {
+    const text = process.capture(ctx, &.{ node.argv[0], "--version" }, null) orelse return false;
+    const v = version.find(text) orelse return false;
+    return version.satisfies("^22.18 || >=23.6", v) orelse false;
 }

@@ -1,55 +1,76 @@
 const std = @import("std");
-const compiler = @import("compiler.zig");
-
-// Define the version as a comptime constant
-const version = "0.7.0-alpha";
+const builtin = @import("builtin");
+const app = @import("app.zig");
+const process = @import("process.zig");
+const Context = @import("context.zig").Context;
 
 pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
+    const arena = init.arena.allocator();
     const io = init.io;
 
-    // Collect command line arguments into a slice
-    var arg_list: std.ArrayList([]const u8) = .empty;
-    defer arg_list.deinit(allocator);
+    var out_buffer: [4096]u8 = undefined;
+    var err_buffer: [1024]u8 = undefined;
+    var out = std.Io.File.stdout().writerStreaming(io, &out_buffer);
+    var err = std.Io.File.stderr().writerStreaming(io, &err_buffer);
 
-    var args_iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, allocator);
-    defer args_iter.deinit();
+    var argv: std.ArrayList([]const u8) = .empty;
+    var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, arena);
+    _ = it.next();
+    while (it.next()) |arg| try argv.append(arena, arg);
 
-    while (args_iter.next()) |arg| {
-        try arg_list.append(allocator, arg);
-    }
+    var ctx: Context = .{
+        .arena = arena,
+        .io = io,
+        .env = init.environ_map,
+        .cwd = try std.process.currentPathAlloc(io, arena),
+        .home = try homeDir(arena, init.environ_map),
+        .out = &out.interface,
+        .err = &err.interface,
+        .color = wantsColor(io, init.environ_map),
+    };
 
-    const args = arg_list.items;
+    process.interrupts.install();
+    process.job.install();
+    const status = app.main(&ctx, argv.items) catch |e| status: {
+        if (e == error.OutOfMemory) ctx.failure = .{ .code = 1, .message = "out of memory" };
+        const failure = ctx.failure orelse return e;
+        ctx.out.flush() catch {};
+        ctx.err.print("{s} {s}\n", .{ ctx.style(.red, "error:"), failure.message }) catch {};
+        break :status process.Status{ .code = failure.code };
+    };
+    ctx.out.flush() catch {};
+    ctx.err.flush() catch {};
+    process.job.release();
+    status.exit();
+}
 
-    if (args.len < 2) {
-        std.debug.print("Usage: grynz <command> [options]\n", .{});
-        std.debug.print("Commands:\n", .{});
-        std.debug.print("  build <file> [--out <output_dir>] - Compile a file\n", .{});
-        std.debug.print("  run <file> [options] - Run a file\n", .{});
-        std.debug.print("  --version - Print the version\n", .{});
-        return;
-    }
-
-    const command = args[1];
-
-    // Handle --version flag
-    if (std.mem.eql(u8, command, "--version")) {
-        std.debug.print("Grynz version: {s}\n", .{version});
-        return;
-    }
-
-    if (args.len < 3) {
-        std.debug.print("Usage: grynz <command> [options]\n", .{});
-        return;
-    }
-
-    const file = args[2];
-
-    if (std.mem.eql(u8, command, "build")) {
-        try compiler.handleBuild(allocator, io, file, args[3..]);
-    } else if (std.mem.eql(u8, command, "run")) {
-        try compiler.handleRun(allocator, io, file, args[3..]);
+/// GRYNZ_HOME, or the platform's usual place for per-user application data.
+fn homeDir(arena: std.mem.Allocator, env: *const std.process.Environ.Map) ![]const u8 {
+    if (env.get("GRYNZ_HOME")) |dir| if (std.fs.path.isAbsolute(dir)) return dir;
+    if (builtin.os.tag == .windows) {
+        if (env.get("LOCALAPPDATA")) |dir| return std.fs.path.join(arena, &.{ dir, "grynz" });
     } else {
-        std.debug.print("Unknown command: {s}\n", .{command});
+        if (env.get("XDG_DATA_HOME")) |dir| if (std.fs.path.isAbsolute(dir)) return std.fs.path.join(arena, &.{ dir, "grynz" });
+        if (env.get("HOME")) |dir| return std.fs.path.join(arena, &.{ dir, ".local", "share", "grynz" });
     }
+    return error.NoHomeDirectory;
+}
+
+fn wantsColor(io: std.Io, env: *const std.process.Environ.Map) bool {
+    if (env.get("NO_COLOR")) |v| if (v.len > 0) return false;
+    if (env.get("CLICOLOR_FORCE")) |v| if (!std.mem.eql(u8, v, "0")) return true;
+    // Escape codes go to both streams, so both must be terminals.
+    for ([_]std.Io.File{ .stderr(), .stdout() }) |file| {
+        if (!(file.supportsAnsiEscapeCodes(io) catch false)) {
+            file.enableAnsiEscapeCodes(io) catch return false;
+        }
+    }
+    return true;
+}
+
+test {
+    _ = app;
+    _ = @import("toml.zig");
+    _ = @import("version.zig");
+    _ = @import("plan.zig");
 }

@@ -1,59 +1,21 @@
 const std = @import("std");
-const utils = @import("../utils.zig");
+const lang = @import("../languages.zig");
+const tools = @import("../tools.zig");
+const Context = @import("../context.zig").Context;
+const Error = @import("../context.zig").Error;
+const Plan = @import("../plan.zig").Plan;
 
-pub fn compileJavascript(allocator: std.mem.Allocator, io: std.Io, file: []const u8, output_dir: ?[]const u8) !void {
-    std.debug.print(
-        \\Node doesn't create a binary, will use pkg instead.
-        \\This will install Node_18 on your system.
-        \\Are you sure? (y/n): 
-        , .{});
+pub const language: lang.Language = .{
+    .id = "javascript",
+    .name = "JavaScript",
+    .run_ext = &.{ ".js", ".mjs", ".cjs" },
+    .run = run,
+    .tools = &.{&tools.node},
+};
 
-    // Read user input
-    const choice = utils.readUserInput(io) catch {
-        std.debug.print("Failed to read input.\n", .{});
-        return;
-    };
-
-    if (choice == 'y' or choice == 'Y') {
-        var args: std.ArrayList([]const u8) = .empty;
-        defer args.deinit(allocator);
-
-        try args.append(allocator, "pkg");
-        try args.append(allocator, file);
-
-        // Extract the base name of the input file (without extension)
-        const filename = std.fs.path.basename(file);
-        const dot_index = std.mem.lastIndexOfScalar(u8, filename, '.') orelse filename.len;
-        const binary_name = filename[0..dot_index];
-
-        // Set output path
-        if (output_dir) |dir| {
-            const output_path = try std.fs.path.join(allocator, &.{ dir, binary_name });
-            try args.append(allocator, "--output");
-            try args.append(allocator, output_path);
-            try args.append(allocator, "--targets");
-            try args.append(allocator, "node18-win-x64");
-        } else {
-            try args.append(allocator, "--output");
-            try args.append(allocator, binary_name);
-            try args.append(allocator, "--targets");
-            try args.append(allocator, "node18-win-x64");
-        }
-
-        // Spawn the process
-        try utils.executeCommand(allocator, io, args.items);
-    } else {
-        std.debug.print("Aborted.\n", .{});
-    }
-}
-
-pub fn runJavascript(allocator: std.mem.Allocator, io: std.Io, file: []const u8) !void {
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
-
-    try args.append(allocator, "node");
-    try args.append(allocator, file);
-
-    // Spawn the process
-    try utils.executeCommand(allocator, io, args.items);
+fn run(ctx: *Context, request: lang.Request) Error!Plan {
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.node),
+        .args = try lang.concat(ctx, &.{ try ctx.config.flags(ctx.arena, "javascript"), &.{request.file}, request.args }),
+    }, "runs the script");
 }

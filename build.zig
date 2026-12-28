@@ -21,4 +21,30 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.addPassthruArgs();
     b.step("run", "Run Grynz").dependOn(&run_cmd.step);
+
+    const test_step = b.step("test", "Run unit tests (see also test-cli)");
+    const unit_tests = b.addTest(.{ .root_module = exe.root_module });
+    test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+
+    const fake_tool = b.addExecutable(.{
+        .name = "fake-tool",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/fake_tool.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const paths = b.addOptions();
+    paths.addOptionPath("grynz", exe.getEmittedBin());
+    paths.addOptionPath("fake", fake_tool.getEmittedBin());
+    const integration = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/integration.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    integration.root_module.addOptions("paths", paths);
+    const integration_step = b.step("test-cli", "Run the grynz binary against temporary projects");
+    integration_step.dependOn(&b.addRunArtifact(integration).step);
 }

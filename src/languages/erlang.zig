@@ -1,69 +1,55 @@
 const std = @import("std");
-const utils = @import("../utils.zig");
+const lang = @import("../languages.zig");
+const tools = @import("../tools.zig");
+const Context = @import("../context.zig").Context;
+const Error = @import("../context.zig").Error;
+const Plan = @import("../plan.zig").Plan;
+const Step = @import("../plan.zig").Step;
 
-pub fn compileErlang(allocator: std.mem.Allocator, io: std.Io, file: []const u8, output_dir: ?[]const u8) !void {
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
+pub const language: lang.Language = .{
+    .id = "erlang",
+    .name = "Erlang",
+    .build_ext = &.{".erl"},
+    .run_ext = &.{ ".erl", ".beam" },
+    .build = build,
+    .run = run,
+    .tools = &.{ &tools.erlc, &tools.erl },
+};
 
-    try args.append(allocator, "erlc");
-
-    if (output_dir) |dir| {
-        try args.append(allocator, "-o");
-        try args.append(allocator, dir);
-    }
-
-    try args.append(allocator, file);
-
-    try utils.executeCommand(allocator, io, args.items);
+fn build(ctx: *Context, request: lang.Request) Error!Plan {
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.erlc),
+        .args = try lang.concat(ctx, &.{
+            if (request.out) |dir| &.{ "-o", dir } else &.{},
+            try ctx.config.flags(ctx.arena, "erlang"),
+            request.args,
+            &.{request.file},
+        }),
+    }, "compiles to BEAM bytecode");
 }
 
-pub fn runErlang(allocator: std.mem.Allocator, io: std.Io, file: []const u8, remaining_args: []const []const u8) !void {
-    var entry_function: ?[]const u8 = null;
-
-    // Parse remaining arguments for --entry
-    var i: usize = 0;
-    while (i < remaining_args.len) {
-        if (std.mem.eql(u8, remaining_args[i], "--entry")) {
-            if (i + 1 < remaining_args.len) {
-                entry_function = remaining_args[i + 1];
-                i += 2;
-            } else {
-                std.debug.print("Error: --entry requires an entry function\n", .{});
-                return error.MissingEntryFunction;
-            }
-        } else {
-            std.debug.print("Unknown argument: {s}\n", .{remaining_args[i]});
-            return error.UnknownArgument;
-        }
+fn run(ctx: *Context, request: lang.Request) Error!Plan {
+    if (std.ascii.endsWithIgnoreCase(request.file, ".beam")) {
+        return .one(ctx.arena, try start(ctx, request, std.fs.path.dirname(request.file) orelse "."), "calls the entry function of a compiled module");
     }
+    const dir = try lang.scratchDir(ctx);
+    const compiled = try build(ctx, .{ .file = request.file, .out = dir });
+    return .{
+        .steps = try std.mem.concat(ctx.arena, Step, &.{ compiled.steps, &.{try start(ctx, request, dir)} }),
+        .reason = "compiles to a temporary directory and calls the entry function",
+        .scratch = dir,
+    };
+}
 
-    if (entry_function == null) {
-        std.debug.print("Error: --entry flag is required for running Erlang files\n", .{});
-        return error.MissingEntryFunction;
-    }
-
-    // Extract module name without extension
-    const filename = std.fs.path.basename(file);
-    const dot_index = std.mem.lastIndexOfScalar(u8, filename, '.') orelse filename.len;
-    const module_name = filename[0..dot_index];
-
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
-
-    try args.append(allocator, "erl");
-
-    // Use the directory of the file as the classpath
-    const file_dir = std.fs.path.dirname(file) orelse ".";
-    try args.append(allocator, "-pa");
-    try args.append(allocator, file_dir);
-
-    try args.append(allocator, "-noshell");
-    try args.append(allocator, "-s");
-    try args.append(allocator, module_name);
-    try args.append(allocator, entry_function.?);
-    try args.append(allocator, "-s");
-    try args.append(allocator, "init");
-    try args.append(allocator, "stop");
-
-    try utils.executeCommand(allocator, io, args.items);
+/// The entry function is `main` unless --entry says otherwise. Program
+/// arguments are available through init:get_plain_arguments().
+fn start(ctx: *Context, request: lang.Request, code_dir: []const u8) !Step {
+    return .{
+        .tool = try tools.resolve(ctx, &tools.erl),
+        .args = try lang.concat(ctx, &.{
+            &.{ "-noshell", "-pa", code_dir, "-s", lang.stem(request.file), request.entry orelse "main", "-s", "init", "stop" },
+            if (request.args.len > 0) &.{"-extra"} else &.{},
+            request.args,
+        }),
+    };
 }

@@ -1,0 +1,99 @@
+//! Shared state for one GRYNZ invocation, plus the way failures are reported.
+
+const std = @import("std");
+const Config = @import("config.zig").Config;
+
+pub const Exit = struct {
+    pub const failure: u8 = 1;
+    pub const usage: u8 = 2;
+    pub const cannot_execute: u8 = 126;
+    pub const tool_missing: u8 = 127;
+};
+
+/// `Reported` means `Context.failure` holds a message meant for the user.
+pub const Error = error{ Reported, OutOfMemory };
+
+pub const Failure = struct { code: u8, message: []const u8 };
+
+pub const Context = struct {
+    /// Lives as long as the process. Safe to use from several threads.
+    arena: std.mem.Allocator,
+    io: std.Io,
+    env: *const std.process.Environ.Map,
+    /// Absolute path of the directory GRYNZ was started in.
+    cwd: []const u8,
+    /// Where GRYNZ keeps toolchains, caches and scratch files.
+    home: []const u8,
+    out: *std.Io.Writer,
+    err: *std.Io.Writer,
+    color: bool = false,
+    config: Config = .{},
+    /// Directories of GRYNZ-installed toolchains, searched before PATH.
+    managed_bins: []const []const u8 = &.{},
+    failure: ?Failure = null,
+
+    pub fn fail(ctx: *Context, code: u8, comptime format: []const u8, args: anytype) Error {
+        ctx.failure = .{ .code = code, .message = try std.fmt.allocPrint(ctx.arena, format, args) };
+        return error.Reported;
+    }
+
+    pub fn print(ctx: *Context, comptime format: []const u8, args: anytype) std.mem.Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(ctx.arena, format, args);
+    }
+
+    pub fn join(ctx: *Context, parts: []const []const u8) std.mem.Allocator.Error![]const u8 {
+        return std.fs.path.join(ctx.arena, parts);
+    }
+
+    /// Resolves `path` against the directory GRYNZ was started in.
+    pub fn absolute(ctx: *Context, path: []const u8) std.mem.Allocator.Error![]const u8 {
+        return std.fs.path.resolve(ctx.arena, &.{ ctx.cwd, path });
+    }
+
+    pub fn exists(ctx: *Context, path: []const u8) bool {
+        std.Io.Dir.cwd().access(ctx.io, path, .{}) catch return false;
+        return true;
+    }
+
+    pub fn isDir(ctx: *Context, path: []const u8) bool {
+        const stat = std.Io.Dir.cwd().statFile(ctx.io, path, .{}) catch return false;
+        return stat.kind == .directory;
+    }
+
+    /// Returns null when the file does not exist or cannot be read.
+    pub fn read(ctx: *Context, path: []const u8) std.mem.Allocator.Error!?[]const u8 {
+        return std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => null,
+        };
+    }
+
+    pub fn readIn(ctx: *Context, dir: []const u8, name: []const u8) std.mem.Allocator.Error!?[]const u8 {
+        return ctx.read(try ctx.join(&.{ dir, name }));
+    }
+
+    pub fn existsIn(ctx: *Context, dir: []const u8, name: []const u8) std.mem.Allocator.Error!bool {
+        return ctx.exists(try ctx.join(&.{ dir, name }));
+    }
+
+    pub const Style = enum { bold, dim, red, green, yellow, cyan };
+
+    /// Wraps `text` in a terminal style when color is enabled.
+    pub fn style(ctx: *Context, s: Style, text: []const u8) []const u8 {
+        if (!ctx.color) return text;
+        const code = switch (s) {
+            .bold => "1",
+            .dim => "2",
+            .red => "31",
+            .green => "32",
+            .yellow => "33",
+            .cyan => "36",
+        };
+        return std.fmt.allocPrint(ctx.arena, "\x1b[{s}m{s}\x1b[0m", .{ code, text }) catch text;
+    }
+
+    pub fn note(ctx: *Context, comptime format: []const u8, args: anytype) void {
+        ctx.err.print("{s} " ++ format ++ "\n", .{ctx.style(.dim, "grynz:")} ++ args) catch {};
+        ctx.err.flush() catch {};
+    }
+};

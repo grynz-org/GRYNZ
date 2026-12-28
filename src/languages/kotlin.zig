@@ -1,70 +1,48 @@
 const std = @import("std");
-const utils = @import("../utils.zig");
+const lang = @import("../languages.zig");
+const tools = @import("../tools.zig");
+const Context = @import("../context.zig").Context;
+const Error = @import("../context.zig").Error;
+const Plan = @import("../plan.zig").Plan;
+const Step = @import("../plan.zig").Step;
 
-pub fn compileKotlin(allocator: std.mem.Allocator, io: std.Io, file: []const u8, output_dir: ?[]const u8, remaining_args: []const []const u8) !void {
-    var include_runtime = false;
+pub const language: lang.Language = .{
+    .id = "kotlin",
+    .name = "Kotlin",
+    .build_ext = &.{".kt"},
+    .run_ext = &.{ ".kt", ".kts" },
+    .build = build,
+    .run = run,
+    .tools = &.{ &tools.kotlinc, &tools.java },
+};
 
-    // Filter out --out and its value from remaining_args
-    const filtered_args = try utils.filterOutFlag(allocator, remaining_args, "--out");
-    defer allocator.free(filtered_args);
-
-    // Parse remaining arguments for -include-runtime
-    var i: usize = 0;
-    while (i < filtered_args.len) {
-        if (std.mem.eql(u8, filtered_args[i], "-include-runtime")) {
-            include_runtime = true;
-            i += 1;
-        } else {
-            std.debug.print("Unknown argument: {s}\n", .{filtered_args[i]});
-            return error.UnknownArgument;
-        }
-    }
-
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
-
-    try args.append(allocator, "kotlinc");
-    try args.append(allocator, file);
-
-    // Add -include-runtime flag if specified
-    if (include_runtime) {
-        try args.append(allocator, "-include-runtime");
-    }
-
-    // Determine the output JAR path
-    const filename = std.fs.path.basename(file);
-    const dot_index = std.mem.lastIndexOfScalar(u8, filename, '.') orelse filename.len;
-    const name = filename[0..dot_index];
-    const jar_name = try std.mem.concat(allocator, u8, &.{ name, ".jar" });
-
-    var final_output_path: []const u8 = undefined;
-    if (output_dir) |dir| {
-        final_output_path = try std.fs.path.join(allocator, &.{ dir, jar_name });
-    } else {
-        final_output_path = jar_name;
-    }
-
-    // Add the output argument
-    const output_arg = try std.mem.concat(allocator, u8, &.{ "-d=", final_output_path });
-    try args.append(allocator, output_arg);
-
-    // Execute the command
-    try utils.executeCommand(allocator, io, args.items);
-
-    // Free allocated memory
-    if (output_dir != null) allocator.free(final_output_path);
-    allocator.free(jar_name);
-    allocator.free(output_arg);
+fn build(ctx: *Context, request: lang.Request) Error!Plan {
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.kotlinc),
+        // Without the runtime inside, `java -jar` cannot start the result.
+        .args = try lang.concat(ctx, &.{
+            &.{ request.file, "-include-runtime", "-d", try lang.output(ctx, request, ".jar") },
+            try ctx.config.flags(ctx.arena, "kotlin"),
+            request.args,
+        }),
+    }, "compiles to a runnable jar");
 }
 
-pub fn runKotlin(allocator: std.mem.Allocator, io: std.Io, jar_file: []const u8) !void {
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
+fn run(ctx: *Context, request: lang.Request) Error!Plan {
+    if (std.ascii.endsWithIgnoreCase(request.file, ".kts")) return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.kotlinc),
+        .args = try lang.concat(ctx, &.{ &.{ "-script", request.file, "--" }, request.args }),
+    }, "runs a Kotlin script");
 
-    try args.append(allocator, "java");
-    try args.append(allocator, "-jar");
-    try args.append(allocator, jar_file);
-
-    // Execute the command
-    try utils.executeCommand(allocator, io, args.items);
+    const dir = try lang.scratchDir(ctx);
+    const compiled = try build(ctx, .{ .file = request.file, .out = dir });
+    const jar = try ctx.join(&.{ dir, try ctx.print("{s}.jar", .{lang.stem(request.file)}) });
+    return .{
+        .steps = try std.mem.concat(ctx.arena, Step, &.{ compiled.steps, &.{.{
+            .tool = try tools.resolve(ctx, &tools.java),
+            .args = try lang.concat(ctx, &.{ &.{ "-jar", jar }, request.args }),
+        }} }),
+        .reason = "compiles to a temporary jar, runs it, then removes it",
+        .scratch = dir,
+    };
 }

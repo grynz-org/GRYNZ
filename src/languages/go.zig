@@ -1,22 +1,33 @@
 const std = @import("std");
-const utils = @import("../utils.zig");
+const lang = @import("../languages.zig");
+const tools = @import("../tools.zig");
+const Context = @import("../context.zig").Context;
+const Error = @import("../context.zig").Error;
+const Plan = @import("../plan.zig").Plan;
 
-pub fn compileGo(allocator: std.mem.Allocator, io: std.Io, file: []const u8, output_dir: ?[]const u8) !void {
-    var args: std.ArrayList([]const u8) = .empty;
-    defer args.deinit(allocator);
+pub const language: lang.Language = .{
+    .id = "go",
+    .name = "Go",
+    .build_ext = &.{".go"},
+    .run_ext = &.{".go"},
+    .build = build,
+    .run = run,
+    .tools = &.{&tools.go},
+};
 
-    try args.append(allocator, "go");
-    try args.append(allocator, "build");
-    try args.append(allocator, "-o");
+fn build(ctx: *Context, request: lang.Request) Error!Plan {
+    return .one(ctx.arena, .{
+        .tool = try tools.resolve(ctx, &tools.go),
+        .args = try lang.concat(ctx, &.{
+            &.{ "build", "-o", try lang.output(ctx, request, lang.exe_suffix) },
+            try ctx.config.flags(ctx.arena, "go"),
+            request.args,
+            &.{request.file},
+        }),
+    }, "compiles one file to a native executable");
+}
 
-    if (output_dir) |dir| {
-        try args.append(allocator, dir);
-    } else {
-        try args.append(allocator, ".");
-    }
-
-    try args.append(allocator, file);
-
-    // Spawn the process
-    try utils.executeCommand(allocator, io, args.items);
+/// Not `go run`, which reports every failing program as exit status 1.
+fn run(ctx: *Context, request: lang.Request) Error!Plan {
+    return lang.compileAndRun(ctx, request, build);
 }
