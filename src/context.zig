@@ -13,7 +13,16 @@ pub const Exit = struct {
 /// `Reported` means `Context.failure` holds a message meant for the user.
 pub const Error = error{ Reported, OutOfMemory };
 
-pub const Failure = struct { code: u8, message: []const u8 };
+pub const Failure = struct {
+    code: u8,
+    message: []const u8,
+    /// The request makes no sense here, such as running a library. Commands
+    /// that cover many projects skip these instead of stopping.
+    inapplicable: bool = false,
+};
+
+/// A toolchain GRYNZ installed and selected.
+pub const Managed = struct { name: []const u8, version: []const u8, bin: []const u8 };
 
 pub const Context = struct {
     /// Lives as long as the process. Safe to use from several threads.
@@ -28,13 +37,20 @@ pub const Context = struct {
     err: *std.Io.Writer,
     color: bool = false,
     config: Config = .{},
-    /// Directories of GRYNZ-installed toolchains, searched before PATH.
-    managed_bins: []const []const u8 = &.{},
+    /// Searched before PATH.
+    managed: []const Managed = &.{},
     failure: ?Failure = null,
 
     pub fn fail(ctx: *Context, code: u8, comptime format: []const u8, args: anytype) Error {
-        ctx.failure = .{ .code = code, .message = try std.fmt.allocPrint(ctx.arena, format, args) };
+        const message = std.fmt.allocPrint(ctx.arena, format, args) catch return error.OutOfMemory;
+        ctx.failure = .{ .code = code, .message = message };
         return error.Reported;
+    }
+
+    pub fn inapplicable(ctx: *Context, comptime format: []const u8, args: anytype) Error {
+        const err = ctx.fail(Exit.usage, format, args);
+        if (err == error.Reported) ctx.failure.?.inapplicable = true;
+        return err;
     }
 
     pub fn print(ctx: *Context, comptime format: []const u8, args: anytype) std.mem.Allocator.Error![]const u8 {

@@ -16,9 +16,17 @@
 //!     [profile.ci.env]            # merged in by --profile ci
 //!     CI = "1"
 //!
-//!     [project."services/api"]    # monorepo details, see workspace.zig
-//!     depends = ["libs/core"]
-//!     outputs = ["dist"]
+//!     [workspace]                 # which directories --all looks at
+//!     ignore = ["examples"]
+//!     include = ["third_party/x"] # a nested repository, skipped by default
+//!
+//!     [watch]
+//!     ignore = ["src/version.txt"] # rewritten by the build itself
+//!
+//!     [project."services/api"]    # path relative to this file
+//!     ecosystem = "node"          # when a directory has several manifests
+//!     depends = ["libs/core"]     # edges the manifests do not show
+//!     outputs = ["dist"]          # turns on build caching, see cache.zig
 
 const std = @import("std");
 const toml = @import("toml.zig");
@@ -86,8 +94,10 @@ const sections = [_]struct { name: []const u8, kind: Kind }{
     .{ .name = "profile", .kind = .tables },
     .{ .name = "project", .kind = .tables },
     .{ .name = "workspace", .kind = .words },
+    .{ .name = "watch", .kind = .words },
 };
-const project_keys = [_][]const u8{ "ecosystem", "depends", "outputs", "inputs", "env_keys" };
+const project_keys = [_][]const u8{ "ecosystem", "depends", "cache", "outputs", "inputs", "env_keys" };
+const workspace_keys = [_][]const u8{ "ignore", "include" };
 
 fn apply(ctx: *Context, dir: []const u8, text: []const u8, profile: ?[]const u8) Error!void {
     const path = try ctx.join(&.{ dir, file_name });
@@ -127,6 +137,10 @@ fn validate(ctx: *Context, path: []const u8, table: []const u8, kind: Kind, valu
             .words => isWords(item),
             .tables => item == .object,
         };
+        if (std.mem.eql(u8, table, "workspace") and !oneOf(&workspace_keys, key))
+            return ctx.fail(Exit.usage, "{s}: [workspace] has an unknown key '{s}'", .{ path, key });
+        if (std.mem.eql(u8, table, "watch") and !std.mem.eql(u8, key, "ignore"))
+            return ctx.fail(Exit.usage, "{s}: [watch] has an unknown key '{s}'", .{ path, key });
         if (!valid) return ctx.fail(Exit.usage, "{s}: [{s}] '{s}' must be {s}", .{
             path, table, key,
             switch (kind) {
@@ -140,10 +154,7 @@ fn validate(ctx: *Context, path: []const u8, table: []const u8, kind: Kind, valu
         while (inner.next()) |sub| {
             const name = sub.key_ptr.*;
             if (std.mem.eql(u8, table, "project")) {
-                const known = for (project_keys) |k| {
-                    if (std.mem.eql(u8, k, name)) break true;
-                } else false;
-                if (!known or !isWords(sub.value_ptr.*))
+                if (!oneOf(&project_keys, name) or !isWords(sub.value_ptr.*))
                     return ctx.fail(Exit.usage, "{s}: [project.\"{s}\"] has an unknown or invalid key '{s}'", .{ path, key, name });
             } else if (std.mem.eql(u8, name, "env") and sub.value_ptr.* == .object) {
                 try validate(ctx, path, "profile.env", .text, sub.value_ptr.*);
@@ -152,6 +163,11 @@ fn validate(ctx: *Context, path: []const u8, table: []const u8, kind: Kind, valu
             } else return ctx.fail(Exit.usage, "{s}: [profile.{s}] may only contain 'env' and 'flags' tables", .{ path, key });
         }
     }
+}
+
+fn oneOf(list: []const []const u8, text: []const u8) bool {
+    for (list) |item| if (std.mem.eql(u8, item, text)) return true;
+    return false;
 }
 
 fn isWords(value: std.json.Value) bool {

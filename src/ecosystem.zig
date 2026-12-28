@@ -1,0 +1,322 @@
+//! Projects described by a manifest. Each ecosystem lives in its own file under
+//! ecosystems/ and maps GRYNZ's verbs onto that ecosystem's own tool.
+
+const std = @import("std");
+const Context = @import("context.zig").Context;
+const Exit = @import("context.zig").Exit;
+const Error = @import("context.zig").Error;
+const plans = @import("plan.zig");
+const tools = @import("tools.zig");
+const toml = @import("toml.zig");
+const config = @import("config.zig");
+const Plan = plans.Plan;
+const Step = plans.Step;
+
+pub const Action = enum { build, run, @"test", deps };
+
+pub const Request = struct {
+    action: Action,
+    dir: []const u8,
+    args: []const []const u8 = &.{},
+    release: bool = false,
+    /// Which program to run when a project has several.
+    bin: ?[]const u8 = null,
+};
+
+/// A tool the project needs, and the version it asks for.
+pub const Need = struct {
+    tool: *const tools.Spec,
+    requirement: ?[]const u8 = null,
+    /// The file that states the requirement.
+    source: []const u8 = "",
+    /// Installed versions in this range download the required one themselves.
+    fetches_itself: ?[]const u8 = null,
+};
+
+/// Collects references from one project to others in the same repository.
+pub const Links = struct {
+    ctx: *Context,
+    dir: []const u8,
+    paths: std.ArrayList([]const u8) = .empty,
+    names: std.ArrayList([]const u8) = .empty,
+
+    pub fn path(links: *Links, target: []const u8) !void {
+        try links.paths.append(links.ctx.arena, try std.fs.path.resolve(links.ctx.arena, &.{ links.dir, target }));
+    }
+    pub fn name(links: *Links, text: []const u8) !void {
+        try links.names.append(links.ctx.arena, text);
+    }
+};
+
+pub const Ecosystem = struct {
+    id: []const u8,
+    name: []const u8,
+    manifests: []const []const u8,
+    /// Whether --release means something here.
+    release: bool = false,
+    /// Fails with an explanation when the project cannot do what was asked.
+    plan: *const fn (*Context, Request) Error!Plan,
+    needs: *const fn (*Context, []const u8) Error![]const Need,
+    projectName: ?*const fn (*Context, []const u8) Error!?[]const u8 = null,
+    links: ?*const fn (*Links) Error!void = null,
+    /// True when this project's own tool already builds the projects below it.
+    ownsNested: ?*const fn (*Context, []const u8) Error!bool = null,
+    /// True when running `action` here also runs it in the projects below, as
+    /// a root package.json script usually does for its workspaces.
+    covers: ?*const fn (*Context, []const u8, Action) Error!bool = null,
+};
+
+pub const all = [_]Ecosystem{
+    @import("ecosystems/cargo.zig").ecosystem,
+    @import("ecosystems/go.zig").ecosystem,
+    @import("ecosystems/node.zig").ecosystem,
+    @import("ecosystems/python.zig").ecosystem,
+    @import("ecosystems/zig.zig").ecosystem,
+    @import("ecosystems/cmake.zig").ecosystem,
+    @import("ecosystems/maven.zig").ecosystem,
+    @import("ecosystems/gradle.zig").ecosystem,
+    @import("ecosystems/mix.zig").ecosystem,
+    @import("ecosystems/rebar.zig").ecosystem,
+};
+
+pub const Project = struct {
+    dir: []const u8,
+    ecosystem: *const Ecosystem,
+    name: []const u8,
+};
+
+pub fn byId(id: []const u8) ?*const Ecosystem {
+    for (&all) |*e| if (std.mem.eql(u8, e.id, id)) return e;
+    return null;
+}
+
+pub fn manifestIn(ctx: *Context, e: *const Ecosystem, dir: []const u8) !?[]const u8 {
+    for (e.manifests) |name| if (try ctx.existsIn(dir, name)) return name;
+    return null;
+}
+
+/// Every ecosystem with a manifest directly in `dir`, honouring a choice made
+/// under [project."<dir>"] in grynz.toml.
+pub fn detect(ctx: *Context, dir: []const u8) Error![]const Project {
+    var found: std.ArrayList(Project) = .empty;
+    if (try projectSetting(ctx, dir, "ecosystem")) |chosen| if (chosen.len > 0) {
+        const e = byId(chosen[0]) orelse return ctx.fail(Exit.usage, "grynz.toml names an unknown ecosystem '{s}'. Known: {s}", .{ chosen[0], try knownIds(ctx) });
+        try found.append(ctx.arena, try describe(ctx, e, dir));
+        return found.items;
+    };
+    for (&all) |*e| {
+        if (try manifestIn(ctx, e, dir) != null) try found.append(ctx.arena, try describe(ctx, e, dir));
+    }
+    return found.items;
+}
+
+pub fn knownIds(ctx: *Context) ![]const u8 {
+    var ids: [all.len][]const u8 = undefined;
+    for (&all, &ids) |*e, *id| id.* = e.id;
+    return std.mem.join(ctx.arena, ", ", &ids);
+}
+
+fn describe(ctx: *Context, e: *const Ecosystem, dir: []const u8) Error!Project {
+    const named = if (e.projectName) |f| try f(ctx, dir) else null;
+    return .{ .dir = dir, .ecosystem = e, .name = named orelse std.fs.path.basename(dir) };
+}
+
+/// Reads [project."<path relative to grynz.toml>"].<key>.
+pub fn projectSetting(ctx: *Context, dir: []const u8, key: []const u8) !?[]const []const u8 {
+    const root = ctx.config.root orelse return null;
+    const id = try relative(ctx, root, dir);
+    if (toml.get(ctx.config.raw, &.{ "project", id, key }) == null) return null;
+    return try ctx.config.list(ctx.arena, &.{ "project", id, key });
+}
+
+/// `dir` relative to `root` with forward slashes; "." for the root itself.
+pub fn relative(ctx: *Context, root: []const u8, dir: []const u8) ![]const u8 {
+    const text = try std.fs.path.relativeAlloc(ctx.arena, ctx.cwd, null, root, dir);
+    if (text.len == 0) return ".";
+    std.mem.replaceScalar(u8, text, '\\', '/');
+    return text;
+}
+
+/// The closest directory at or above `start` that holds a manifest.
+pub fn locate(ctx: *Context, start: []const u8) Error![]const Project {
+    var dir = start;
+    while (true) {
+        const found = try detect(ctx, dir);
+        if (found.len > 0) return found;
+        if (try ctx.existsIn(dir, ".git")) return &.{};
+        dir = std.fs.path.dirname(dir) orelse return &.{};
+    }
+}
+
+pub const Choice = struct { project: ?Project, plan: Plan };
+
+/// Picks the command for an action. When several ecosystems share a directory
+/// and more than one could do it, this refuses rather than guesses.
+pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u8) Error!Choice {
+    const verb = @tagName(request.action);
+    if (as == null) if (ctx.config.root) |root| {
+        const words = try commandWords(ctx, try ctx.config.list(ctx.arena, &.{ "commands", verb }));
+        const inside = std.mem.startsWith(u8, start, root);
+        const nearest = if (words.len > 0 and inside) try locate(ctx, start) else &.{};
+        // A nested project keeps its own commands.
+        if (words.len > 0 and inside and (nearest.len == 0 or std.mem.eql(u8, nearest[0].dir, root))) {
+            return .{ .project = if (nearest.len == 1) nearest[0] else null, .plan = try custom(ctx, root, words, request.args) };
+        }
+    };
+
+    var found = try locate(ctx, start);
+    if (found.len == 0) return ctx.fail(Exit.usage, "no project found in {s} or above it.\n  GRYNZ looks for: {s}", .{ start, try manifestNames(ctx) });
+    if (as) |id| {
+        found = for (found, 0..) |p, i| {
+            if (std.mem.eql(u8, p.ecosystem.id, id)) break found[i .. i + 1];
+        } else return ctx.fail(Exit.usage, "{s} is not a '{s}' project. Known ecosystems: {s}", .{ found[0].dir, id, try knownIds(ctx) });
+    }
+
+    var usable: std.ArrayList(Choice) = .empty;
+    var explanations: std.ArrayList([]const u8) = .empty;
+    var inapplicable = true;
+    for (found) |project| {
+        var r = request;
+        r.dir = project.dir;
+        if (project.ecosystem.plan(ctx, r)) |plan| {
+            try usable.append(ctx.arena, .{ .project = project, .plan = plan });
+        } else |err| {
+            if (err != error.Reported) return err;
+            try explanations.append(ctx.arena, ctx.failure.?.message);
+            if (!ctx.failure.?.inapplicable) inapplicable = false;
+        }
+    }
+    if (usable.items.len == 1) {
+        const only = usable.items[0];
+        if (request.release and !only.project.?.ecosystem.release)
+            return ctx.fail(Exit.usage, "--release has no meaning for {s} projects", .{only.project.?.ecosystem.name});
+        return only;
+    }
+    if (usable.items.len == 0) {
+        const message = try std.mem.join(ctx.arena, "\n  ", explanations.items);
+        if (inapplicable) return ctx.inapplicable("{s}", .{message});
+        return ctx.fail(ctx.failure.?.code, "{s}", .{message});
+    }
+
+    var w: std.Io.Writer.Allocating = .init(ctx.arena);
+    for (usable.items) |c| w.writer.print("\n  grynz {s} --as {s: <8} {s}", .{
+        verb, c.project.?.ecosystem.id, try plans.display(ctx.arena, c.plan.steps[c.plan.steps.len - 1]),
+    }) catch return error.OutOfMemory;
+    return ctx.fail(Exit.usage, "{s} has more than one project type. Choose one:{s}\n  To make it permanent, set  ecosystem = \"...\"  under [project.\"{s}\"] in grynz.toml.", .{
+        found[0].dir, w.written(), try relative(ctx, ctx.config.root orelse found[0].dir, found[0].dir),
+    });
+}
+
+fn manifestNames(ctx: *Context) ![]const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (all) |e| try names.append(ctx.arena, e.manifests[0]);
+    return std.mem.join(ctx.arena, ", ", names.items);
+}
+
+/// "make all" and ["make", "all"] mean the same thing. No shell is involved.
+fn commandWords(ctx: *Context, items: []const []const u8) ![]const []const u8 {
+    if (items.len != 1) return items;
+    var words: std.ArrayList([]const u8) = .empty;
+    var word: std.ArrayList(u8) = .empty;
+    var quote: ?u8 = null;
+    var started = false;
+    for (items[0]) |c| {
+        if (quote) |q| {
+            if (c == q) quote = null else try word.append(ctx.arena, c);
+        } else if (c == '"' or c == '\'') {
+            quote = c;
+            started = true;
+        } else if (c == ' ' or c == '\t') {
+            if (started) try words.append(ctx.arena, try word.toOwnedSlice(ctx.arena));
+            started = false;
+        } else {
+            try word.append(ctx.arena, c);
+            started = true;
+        }
+    }
+    if (started) try words.append(ctx.arena, word.items);
+    return words.items;
+}
+
+fn custom(ctx: *Context, dir: []const u8, words: []const []const u8, args: []const []const u8) !Plan {
+    // A path such as ./build.sh is relative to grynz.toml, not to the caller.
+    const is_path = std.mem.indexOfAny(u8, words[0], "/\\") != null;
+    const path = try tools.find(ctx, if (is_path) try std.fs.path.resolve(ctx.arena, &.{ dir, words[0] }) else words[0]);
+    const spec = try ctx.arena.create(tools.Spec);
+    spec.* = tools.local;
+    spec.name = try ctx.print("'{s}' (from [commands] in grynz.toml)", .{words[0]});
+    spec.candidates = try ctx.arena.dupe([]const []const u8, &.{try ctx.arena.dupe([]const u8, words[0..1])});
+    return .one(ctx.arena, .{
+        .tool = .{
+            .label = words[0],
+            .argv = try ctx.arena.dupe([]const u8, &.{path orelse words[0]}),
+            .found = path != null,
+            .spec = spec,
+        },
+        .args = try std.mem.concat(ctx.arena, []const u8, &.{ words[1..], args }),
+        .cwd = dir,
+    }, "set under [commands] in grynz.toml");
+}
+
+// Helpers shared by the ecosystem files.
+
+pub fn step(ctx: *Context, request: Request, spec: *const tools.Spec, parts: []const []const []const u8) !Step {
+    return .{
+        .tool = try tools.resolve(ctx, spec),
+        .args = try std.mem.concat(ctx.arena, []const u8, parts),
+        .cwd = request.dir,
+    };
+}
+
+pub fn single(ctx: *Context, request: Request, spec: *const tools.Spec, parts: []const []const []const u8, reason: []const u8) Error!Plan {
+    return .one(ctx.arena, try step(ctx, request, spec, parts), reason);
+}
+
+/// A wrapper script checked into the project (mvnw, gradlew), else the tool.
+pub fn wrapper(ctx: *Context, dir: []const u8, script: []const u8, spec: *const tools.Spec) !tools.Resolved {
+    const path = try tools.find(ctx, try ctx.join(&.{ dir, script })) orelse return tools.resolve(ctx, spec);
+    const argv = try ctx.arena.dupe([]const u8, &.{path});
+    return .{ .label = try ctx.print("./{s}", .{script}), .argv = argv, .found = true, .spec = spec };
+}
+
+pub fn contains(text: ?[]const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, text orelse return false, needle) != null;
+}
+
+/// The first line of a small version file such as .nvmrc.
+pub fn versionFile(ctx: *Context, dir: []const u8, name: []const u8) !?[]const u8 {
+    const text = try ctx.readIn(dir, name) orelse return null;
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    return std.mem.trim(u8, lines.next() orelse return null, " \t");
+}
+
+/// Reads a manifest that must be valid.
+pub fn readToml(ctx: *Context, dir: []const u8, name: []const u8) Error!?std.json.Value {
+    const text = try ctx.readIn(dir, name) orelse return null;
+    var diagnostic: toml.Diagnostic = .{};
+    return toml.parse(ctx.arena, text, &diagnostic) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidToml => ctx.fail(Exit.failure, "{s}{c}{s}:{d}: this line is not valid TOML", .{ dir, std.fs.path.sep, name, diagnostic.line }),
+    };
+}
+
+/// Names of the directories directly inside `dir`.
+pub fn subdirs(ctx: *Context, dir: []const u8) ![]const []const u8 {
+    return entries(ctx, dir, .directory);
+}
+
+pub fn entries(ctx: *Context, dir: []const u8, kind: std.Io.File.Kind) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var handle = std.Io.Dir.cwd().openDir(ctx.io, dir, .{ .iterate = true }) catch return names.items;
+    defer handle.close(ctx.io);
+    var it = handle.iterate();
+    while (it.next(ctx.io) catch null) |entry| {
+        if (entry.kind == kind) try names.append(ctx.arena, try ctx.arena.dupe(u8, entry.name));
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    return names.items;
+}

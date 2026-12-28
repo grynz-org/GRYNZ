@@ -79,6 +79,73 @@ pub fn run(ctx: *Context, plan: Plan) Error!Status {
     return .ok;
 }
 
+/// Creates a file for `spawnLogged`. On Windows it is append-only, so writers
+/// that track their own position cannot overwrite each other.
+pub fn createLog(ctx: *Context, path: []const u8) Error!std.Io.File {
+    if (!windows) return std.Io.Dir.cwd().createFile(ctx.io, path, .{}) catch |err|
+        ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ path, err });
+    const wide = std.unicode.wtf8ToWtf16LeAllocZ(ctx.arena, path) catch return error.OutOfMemory;
+    const append_and_synchronize = 0x0010_0004;
+    const share_all = 7;
+    const create_always = 2;
+    const inheritable: std.os.windows.SECURITY_ATTRIBUTES = .{
+        .nLength = @sizeOf(std.os.windows.SECURITY_ATTRIBUTES),
+        .lpSecurityDescriptor = null,
+        .bInheritHandle = .TRUE,
+    };
+    const handle = win.CreateFileW(wide, append_and_synchronize, share_all, &inheritable, create_always, 0x80, null);
+    if (handle == std.os.windows.INVALID_HANDLE_VALUE) return ctx.fail(Exit.failure, "cannot create {s}", .{path});
+    return .{ .handle = handle, .flags = .{ .nonblocking = false } };
+}
+
+var std_handles: std.Io.Mutex = .init;
+
+/// Starts a step with both output streams going to `log` in order.
+fn spawnLogged(ctx: *Context, step: Step, log: std.Io.File, extra_env: []const @import("plan.zig").EnvVar) Error!std.process.Child {
+    if (!windows) return spawn(ctx, step, .{
+        .stdin = .ignore,
+        .stdout = .{ .file = log },
+        .stderr = .{ .file = log },
+        .extra_env = extra_env,
+    });
+    // std reopens a file once per stream on Windows, giving each stream its own
+    // position, so they overwrite one another. Lend the child our own standard
+    // handles instead. GRYNZ's writers hold the original handles directly.
+    std_handles.lockUncancelable(ctx.io);
+    defer std_handles.unlock(ctx.io);
+    const out = win.GetStdHandle(win.std_output);
+    const err = win.GetStdHandle(win.std_error);
+    _ = win.SetStdHandle(win.std_output, log.handle);
+    _ = win.SetStdHandle(win.std_error, log.handle);
+    defer {
+        _ = win.SetStdHandle(win.std_output, out);
+        _ = win.SetStdHandle(win.std_error, err);
+    }
+    return spawn(ctx, step, .{ .stdin = .ignore, .extra_env = extra_env });
+}
+
+/// Like `run`, but sends both output streams to `log` and closes stdin, because
+/// several plans may be running at once.
+pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
+    defer if (plan.scratch) |dir| std.Io.Dir.cwd().deleteTree(ctx.io, dir) catch {};
+    if (plan.scratch) |dir| {
+        std.Io.Dir.cwd().createDirPath(ctx.io, dir) catch |err|
+            return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ dir, err });
+    }
+    // Tools turn colors off when they do not see a terminal.
+    const color: []const @import("plan.zig").EnvVar = if (ctx.color) &.{
+        .{ .name = "CLICOLOR_FORCE", .value = "1" },
+        .{ .name = "FORCE_COLOR", .value = "1" },
+        .{ .name = "CARGO_TERM_COLOR", .value = "always" },
+    } else &.{};
+    for (plan.steps) |step| {
+        var child = try spawnLogged(ctx, step, log, color);
+        const status = try wait(ctx, &child);
+        if (!status.success()) return status;
+    }
+    return .ok;
+}
+
 pub const SpawnOptions = struct {
     stdin: std.process.SpawnOptions.StdIo = .inherit,
     stdout: std.process.SpawnOptions.StdIo = .inherit,
@@ -110,7 +177,6 @@ pub fn spawn(ctx: *Context, step: Step, options: SpawnOptions) Error!std.process
 }
 
 pub fn wait(ctx: *Context, child: *std.process.Child) Error!Status {
-    defer interrupts.unwatch();
     if (windows) {
         const handle = child.id.?;
         _ = win.WaitForSingleObject(handle, win.infinite);
@@ -119,6 +185,8 @@ pub fn wait(ctx: *Context, child: *std.process.Child) Error!Status {
         _ = child.wait(ctx.io) catch {};
         return .{ .code = code };
     }
+    const pid: i32 = @intCast(child.id.?);
+    defer interrupts.unwatch(pid);
     const term = child.wait(ctx.io) catch |err| return ctx.fail(Exit.failure, "lost track of the child process: {t}", .{err});
     return switch (term) {
         .exited => |code| .{ .code = code },
@@ -136,14 +204,10 @@ pub fn environment(
 ) !*std.process.Environ.Map {
     const map = try ctx.arena.create(std.process.Environ.Map);
     map.* = try ctx.env.clone(ctx.arena);
-    if (ctx.managed_bins.len > 0) {
-        const delimiter = [1]u8{std.fs.path.delimiter};
-        const managed = try std.mem.join(ctx.arena, &delimiter, ctx.managed_bins);
+    for (ctx.managed) |m| {
         const old = map.get("PATH") orelse "";
-        try map.put("PATH", try std.mem.join(ctx.arena, &delimiter, &.{ managed, old }));
-        for (ctx.managed_bins) |bin| {
-            if (std.mem.indexOf(u8, bin, "java") != null) try map.put("JAVA_HOME", std.fs.path.dirname(bin).?);
-        }
+        try map.put("PATH", try std.mem.join(ctx.arena, &.{std.fs.path.delimiter}, &.{ m.bin, old }));
+        if (std.mem.eql(u8, m.name, "java")) try map.put("JAVA_HOME", std.fs.path.dirname(m.bin).?);
     }
     for (ctx.config.env) |v| try map.put(v.name, v.value);
     for (step_env) |v| try map.put(v.name, v.value);
@@ -169,7 +233,9 @@ pub fn capture(ctx: *Context, argv: []const []const u8, cwd: ?[]const u8) ?[]con
 
 /// Keeps GRYNZ alive while the child decides what to do about Ctrl-C.
 pub const interrupts = struct {
-    var child_pid: std.atomic.Value(i32) = .init(0);
+    /// Children sharing our terminal; more than one during --all.
+    var pids: [64]std.atomic.Value(i32) = @splat(.init(0));
+
     /// Set when the user interrupts, so schedulers stop starting work.
     pub var requested: std.atomic.Value(bool) = .init(false);
 
@@ -188,22 +254,27 @@ pub const interrupts = struct {
     }
 
     fn watch(child: *const std.process.Child) void {
-        if (!windows) child_pid.store(@intCast(child.id.?), .monotonic);
+        if (windows) return;
+        const pid: i32 = @intCast(child.id.?);
+        for (&pids) |*slot| if (slot.cmpxchgStrong(0, pid, .monotonic, .monotonic) == null) return;
     }
 
-    fn unwatch() void {
-        child_pid.store(0, .monotonic);
+    fn unwatch(pid: i32) void {
+        for (&pids) |*slot| _ = slot.cmpxchgStrong(pid, 0, .monotonic, .monotonic);
     }
 
     fn onSignal(sig: std.posix.SIG) callconv(.c) void {
         requested.store(true, .monotonic);
-        const pid = child_pid.load(.monotonic);
-        if (pid == 0) {
-            // Nothing is running on the terminal, so end now.
-            std.process.exit(@truncate(128 + @as(u32, @intCast(@backingInt(sig)))));
+        var any = false;
+        for (&pids) |*slot| {
+            const pid = slot.load(.monotonic);
+            if (pid == 0) continue;
+            any = true;
+            // The terminal already sends INT and QUIT to the child's group.
+            if (sig == .TERM or sig == .HUP) std.posix.kill(pid, sig) catch {};
         }
-        // The terminal already sends INT and QUIT to the child's group.
-        if (sig == .TERM or sig == .HUP) std.posix.kill(pid, sig) catch {};
+        // Nothing is running on the terminal, so end now.
+        if (!any) std.process.exit(@truncate(128 + @as(u32, @intCast(@backingInt(sig)))));
     }
 
     fn onConsoleEvent(event: u32) callconv(.winapi) c_int {
@@ -261,7 +332,7 @@ pub const Tree = struct {
             return status;
         }
         const pid = tree.child.id orelse return .ok;
-        var raw: if (builtin.link_libc) c_int else u32 = 0;
+        var raw: if (builtin.link_libc) c_int else i32 = 0;
         const rc = std.posix.system.waitpid(pid, &raw, std.posix.W.NOHANG);
         if (std.posix.errno(rc) != .SUCCESS) return .{ .code = 1 };
         if (rc == 0) return null;
@@ -321,6 +392,12 @@ const win = struct {
         peak_job_memory: usize,
     };
 
+    const std_output: u32 = @bitCast(@as(i32, -11));
+    const std_error: u32 = @bitCast(@as(i32, -12));
+
+    extern "kernel32" fn GetStdHandle(u32) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn SetStdHandle(u32, ?HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn CreateFileW([*:0]const u16, u32, u32, ?*const std.os.windows.SECURITY_ATTRIBUTES, u32, u32, ?HANDLE) callconv(.winapi) HANDLE;
     extern "kernel32" fn WaitForSingleObject(HANDLE, u32) callconv(.winapi) u32;
     extern "kernel32" fn GetExitCodeProcess(HANDLE, *u32) callconv(.winapi) c_int;
     extern "kernel32" fn SetConsoleCtrlHandler(*const fn (u32) callconv(.winapi) c_int, c_int) callconv(.winapi) c_int;

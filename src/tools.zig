@@ -241,8 +241,8 @@ pub fn find(ctx: *Context, name: []const u8) !?[]const u8 {
     if (std.mem.indexOfAny(u8, name, if (windows) "/\\" else "/") != null) {
         return executableAt(ctx, try ctx.absolute(name));
     }
-    for (ctx.managed_bins) |dir| {
-        if (try executableAt(ctx, try ctx.join(&.{ dir, name }))) |found| return found;
+    for (ctx.managed) |m| {
+        if (try executableAt(ctx, try ctx.join(&.{ m.bin, name }))) |found| return found;
     }
     // Windows puts Microsoft Store placeholders for python in WindowsApps. They
     // only open the Store, so prefer any other match.
