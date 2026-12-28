@@ -2,161 +2,185 @@
 
 **Every language. One command.**
 
-GRYNZ is a native command-line companion for developers who work across languages. Written entirely in Zig, it gives source-file builds and execution a consistent entry point while using the compilers and runtimes already installed on your machine.
+GRYNZ is a native command-line tool for people who work in several languages. It runs a single source file, a project, or every project in a repository with the same few commands, using each language's own tools underneath.
 
 ```sh
-grynz build main.rs --out bin
-grynz run hello.py
-grynz run hello.ts
+grynz run hello.py          # one file
+grynz test                  # the project you are in: cargo, go, npm, uv, ...
+grynz build --all           # every project in the repository, dependencies first
+grynz toolchain install go  # a toolchain you are missing
 ```
 
-The goal is to grow GRYNZ into a unified toolchain and build companion for polyglot projects and monorepos. The current **v0.7.0-alpha** focuses on individual source files. Project discovery, watch mode, task graphs, and build caching are future work.
+It does not replace Cargo, npm or Gradle. It works out which of them applies, runs it, and gives you back its output and exit status. `--dry-run` always shows the exact commands.
 
-[Website source and documentation](https://github.com/grynz-org/grynz-docs) · [Releases](https://github.com/grynz-org/GRYNZ/releases) · [Report an issue](https://github.com/grynz-org/GRYNZ/issues)
+> **Alpha.** This page describes the source code on `main`. The published `v0.7.0-alpha` binaries are older and only handle single files, so [build from source](#build-from-source) to get what is described here.
 
-## What works today
+[Releases](https://github.com/grynz-org/GRYNZ/releases) · [Website source](https://github.com/grynz-org/grynz-docs) · [Report an issue](https://github.com/grynz-org/GRYNZ/issues)
 
-- Detect a supported language from its file extension.
-- Build source files through their native compiler.
-- Run supported scripts and bytecode artifacts through their runtime.
-- Choose output directories with `--out` where supported by the language adapter.
-- Use a single native GRYNZ executable, with no separate runtime required for GRYNZ itself.
+## Commands
 
-**Language toolchains are separate requirements.** GRYNZ does not bundle GCC, Rust, Python, Node.js, or the other tools it invokes. Install the tools you need and make them available on your PATH.
+| Command | What it does |
+| --- | --- |
+| `grynz` | Show what this project is and what each command would run |
+| `grynz build [file\|dir]` | Compile a source file, or build the project |
+| `grynz run [file\|dir] [args]` | Run a source file or the project |
+| `grynz test [dir]` | Run the project's tests |
+| `grynz deps [dir]` | Install the project's dependencies |
+| `grynz watch [build\|run\|test]` | Do it again whenever files change |
+| `grynz doctor` | Compare the tools the repository asks for with the installed ones |
+| `grynz graph` | List the repository's projects and what they depend on |
+| `grynz toolchain list\|install\|remove` | Manage toolchains installed by GRYNZ |
+| `grynz cache [clear]` | Show or delete the build cache |
+| `grynz completions <shell>` | Print completions for Bash, Zsh, Fish or PowerShell |
 
-### Language support
+`grynz help` lists every option. Three rules cover most of it:
 
-Build and run capabilities differ by language; support does not imply identical behavior across ecosystems.
+- With `run`, options go **before** the file or directory. Everything after it goes to the program: `grynz run --release main.rs --port 80`.
+- With the other commands, everything after `--` goes to the underlying tool: `grynz test -- --nocapture`.
+- The exit status is that of the program or tool that ran. GRYNZ's own errors are `1`, `2` for wrong usage and `127` for a missing tool.
 
-| Language | Build workflow | Run workflow | Required tools |
+## Single files
+
+| Language | `build` | `run` | Uses |
 | --- | --- | --- | --- |
-| C | `.c` → native executable | Run the generated executable directly | `gcc` |
-| C++ | `.cpp` → native executable | Run the generated executable directly | `g++` |
-| Rust | `.rs` → native executable | Run the generated executable directly | `rustc` |
-| Go | `.go` → native executable | Run the generated executable directly | `go` |
-| Zig | `.zig` → native executable | `grynz run main.zig` | `zig` |
-| Java | `.java` → JVM bytecode | `grynz run Main.class --out bin` | `javac`, `java` |
-| Kotlin | `.kt` → JVM artifact | `grynz run main.jar` | `kotlinc`, `java` |
-| Python | Optional packaging through Nuitka | `grynz run hello.py` | `python`; Nuitka for packaging |
-| JavaScript | Optional packaging through `pkg` | `grynz run hello.js` | `node`; `pkg` for packaging |
-| TypeScript | `.ts` → JavaScript with `tsc` | `grynz run hello.ts` compiles, then runs | `tsc`, `node` |
-| Erlang | `.erl` → BEAM bytecode | `grynz run hello.beam --entry start` | `erlc`, `erl` |
-| Elixir | No build dispatch in this alpha | `grynz run hello.exs` or `.ex` | `elixir` |
+| C, C++ | executable | compile and run | `gcc`, `g++`, or what `[tools]` names |
+| Rust | executable | compile and run | `rustc` |
+| Go | executable | compile and run | `go` |
+| Zig | executable | compile and run | `zig` |
+| Java | `.class` files | `.java`, `.class`, `.jar` | `javac`, `java` |
+| Kotlin | runnable `.jar` | `.kt`, `.kts` | `kotlinc`, `java` |
+| Python | – | yes | `python` |
+| JavaScript | – | yes | `node` |
+| TypeScript | JavaScript, type-checked | yes, without type checking | `tsc` to build; `node`, or `tsx`, `bun` or `deno` with an older Node.js, to run |
+| Erlang | `.beam` | `.erl`, `.beam`; `--entry` picks the function | `erlc`, `erl` |
+| Elixir | `.beam` | `.ex`, `.exs` | `elixirc`, `elixir` |
 
-Python and JavaScript packaging are optional, interactive paths with additional dependencies. The JavaScript packaging adapter currently targets `node18-win-x64`; do not treat it as general cross-platform packaging.
+`--out <dir>` chooses where `build` puts its result. `run` compiles into a temporary directory and removes it afterwards.
 
-## Get started
+## Projects
 
-Choose a prebuilt binary from [Releases](https://github.com/grynz-org/GRYNZ/releases) or the website repository's [download artifacts](https://github.com/grynz-org/grynz-docs/tree/main/public/downloads). Put the binary in a directory on your PATH. On macOS and Linux, make it executable first:
+GRYNZ looks for a manifest in the current directory, then in the ones above it.
 
-```sh
-chmod +x grynz
-grynz --version
+| Manifest | Uses |
+| --- | --- |
+| `Cargo.toml` | Cargo |
+| `go.mod` | Go |
+| `package.json` | npm, pnpm, Yarn or Bun, from `packageManager` or the lockfile |
+| `pyproject.toml`, `requirements.txt`, `setup.py` | uv, Poetry or pip. With pip, `deps` creates `.venv` instead of touching the system Python |
+| `build.zig` | Zig |
+| `CMakeLists.txt` | CMake and CTest, in `build/` |
+| `pom.xml` | Maven, through `mvnw` when present |
+| `build.gradle`, `build.gradle.kts` | Gradle, through `gradlew` when present |
+| `mix.exs` | Mix |
+| `rebar.config` | Rebar3 |
+
+When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Not every command exists everywhere: CMake, for example, does not record which program to run.
+
+## Repositories with several projects
+
+`grynz build --all`, `test --all` and `deps --all` find every project, read the local dependencies in their manifests, and work through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Name directories to run only those and what they need: `grynz build --all apps/web`.
+
+### Build cache
+
+Caching is off until you list what a project produces, because GRYNZ will not guess:
+
+```toml
+[project."apps/web"]
+outputs = ["dist"]
 ```
 
-On Windows, use `grynz.exe` or the available installer. Run `grynz --version` after adding its directory to PATH.
+After that, `build --all` restores the outputs when nothing relevant changed. Source files, commands, tool versions, configured environment variables and dependencies all count. If a build modifies its own inputs, nothing is stored and GRYNZ names the file. The cache is local to your machine. `--no-cache` skips it.
 
-### Build a source file
-
-With Rust installed and a `main.rs` file in the current directory:
+## Toolchains
 
 ```sh
-grynz build main.rs --out bin
+grynz doctor                        # what is missing or too old
+grynz toolchain install node@22     # the newest 22.x
+grynz toolchain list
 ```
 
-Run the resulting binary directly: `./bin/main` on macOS/Linux or `.\bin\main.exe` on Windows. Native executable execution through `grynz run` is not implemented by the current dispatcher.
+Zig, Go, Node.js, Python, Java and Kotlin come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published SHA-256 before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. The Linux builds of Python and Node.js need glibc.
 
-### Run a script
+Rust is the exception: `grynz toolchain install rust` uses `rustup`, installing it first if necessary, in its usual place in your home directory.
 
-With the corresponding runtime installed:
+C and C++ compilers, Erlang and Elixir have to be installed another way. `zig` can stand in as a C compiler, see `cc` below.
+
+## Configuration
+
+GRYNZ needs no configuration. To change something, add a `grynz.toml` at the top of the repository:
+
+```toml
+[tools]                       # which program fills a role
+python = "/opt/python3.13/bin/python3"
+cc = ["zig", "cc"]
+
+[env]                         # set for every command
+RUST_BACKTRACE = "1"
+
+[flags]                       # extra compiler flags for single files
+c = ["-Wall"]
+
+[commands]                    # replace what GRYNZ would run here
+build = "make all"
+
+[profile.ci.env]              # added by --profile ci
+CI = "1"
+
+[workspace]                   # what --all looks at
+ignore = ["examples"]
+
+[watch]
+ignore = ["src/version.txt"]  # rewritten by the build itself
+
+[project."services/api"]      # path relative to this file
+ecosystem = "node"            # when a directory has several manifests
+depends = ["libs/core"]       # a dependency the manifests do not show
+outputs = ["dist"]            # turns on build caching
+```
+
+GRYNZ keeps toolchains and the cache in `%LOCALAPPDATA%\grynz` on Windows and `~/.local/share/grynz` elsewhere. Set `GRYNZ_HOME` to move them.
+
+## Build from source
+
+You need Zig **0.17.1** or newer in the 0.17 series.
 
 ```sh
-grynz run hello.py
-grynz run hello.js
-grynz run hello.exs
-```
-
-### Build and run Java
-
-For an un-packaged `Main.java` class:
-
-```sh
-grynz build Main.java --out bin
-grynz run Main.class --out bin
-```
-
-Packaged Java classes must retain their directory structure; `--out` identifies the classpath root.
-
-### Command surface
-
-```text
-grynz build <file> [--out <directory>]
-grynz run <file> [language-specific options]
-grynz --version
-```
-
-`--entry <function>` selects an exported Erlang entry function. Flags and output conventions vary by adapter; arbitrary compiler-flag forwarding is not a universal feature yet.
-
-## Build GRYNZ from source
-
-Use Zig **0.17.1** or newer in the 0.17 series; the manifest declares it as the minimum version.
-
-```sh
-git clone --recurse-submodules https://github.com/grynz-org/GRYNZ.git
+git clone https://github.com/grynz-org/GRYNZ.git
 cd GRYNZ
 zig build -Doptimize=safe
-zig build run -- --version
 ```
 
-The installed executable is under `zig-out/bin/` (`grynz.exe` on Windows). Building the CLI does not require installing the website's JavaScript dependencies.
-
-If you already cloned without the website:
+The program is `zig-out/bin/grynz` (`grynz.exe` on Windows). It is a single file of about 2 MB with nothing else to install. Put it in a directory on your PATH.
 
 ```sh
-git submodule update --init --recursive
+zig build test        # unit tests
+zig build test-cli    # runs the real program against temporary projects
 ```
 
-## Where GRYNZ is going
+## Not there yet
 
-These are development directions, not features shipped in the current alpha. The guiding principle is to cooperate with native ecosystem tools while making the entry point consistent.
-
-| Phase | Focus | Concrete milestones |
-| --- | --- | --- |
-| Foundation | Trustworthy project execution | Preserve child exit status and cancellation; consistent diagnostics; detect manifests such as `Cargo.toml`, `go.mod`, and `package.json`; delegate to native project tools; add explicit overrides and compiler health checks. |
-| Workflow | Everyday development | Watch/dev commands with debouncing; delegated test and benchmark commands; profiles; scaffolding; shell completions and better interactive discovery. |
-| Monorepo and team workflows | Coordinate larger projects | Explicit task dependencies, cycle detection, bounded parallel execution, and caching based on declared inputs, toolchain identity, and outputs. Evaluate remote cache sharing after local correctness is established. |
-
-WASM language plugins, AI-assisted compiler explanations, and an IDE sidecar are longer-term explorations. They should follow a reliable execution core and demonstrated user demand.
-
-Small distribution size, low startup overhead, and portability across Windows, macOS, and Linux remain design goals. Binary size and startup time need reproducible measurements per target and build configuration; they are not universal guarantees.
+These are plans, not features: sharing the build cache between machines, installing C/C++ compilers, Erlang and Elixir, and explaining an unfamiliar repository in more depth than `grynz` and `grynz graph` do today.
 
 ## Repository map
 
 ```text
 src/
-  main.zig              CLI entry point and command dispatch
-  compiler.zig          Language selection for build/run
-  utils.zig             Process execution and argument helpers
-  languages/            Language-specific adapters
-  projects_detect.zig   Placeholder for future project discovery
-  cli.zig               Placeholder for future CLI organization
-build.zig               CLI build and run steps
-build.zig.zon           Package metadata and Zig version requirement
-docs/                   Separate grynz-docs Git submodule
+  main.zig, app.zig, cli.zig   startup, commands, command line
+  languages/                   one file per language, for single files
+  ecosystems/                  one file per project type
+  plan.zig, process.zig        what to run, and running it
+  workspace.zig, cache.zig     --all and the build cache
+  toolchain.zig, doctor.zig    installing and checking tools
+test/                          command-line tests, with a fake compiler
+docs/                          the website, a separate repository (submodule)
 ```
 
-### Website repository
+The website lives in [grynz-org/grynz-docs](https://github.com/grynz-org/grynz-docs). Commit and push changes there first, then update the `docs` pointer here.
 
-The website lives in [grynz-org/grynz-docs](https://github.com/grynz-org/grynz-docs), checked out here as `docs/`. Its [README](docs/README.md) covers development, routes, downloads, and deployment requirements.
+## Contributing
 
-Website changes must be committed and pushed in that repository first. Then update and push the `docs` submodule pointer in this repository. This keeps a fresh recursive clone able to resolve the referenced website commit.
-
-## Help shape the project
-
-Useful feedback includes the source file or minimal reproducer, exact GRYNZ command, compiler/runtime versions, operating system, and expected versus actual output. Report bugs and propose workflows through [GitHub issues](https://github.com/grynz-org/GRYNZ/issues).
-
-Keep proposed changes focused, update relevant language documentation, and distinguish existing behavior from planned features. Process correctness and useful project detection are the next foundation to strengthen.
+A good bug report has the exact command, the output of `grynz doctor`, your operating system, and what you expected. Adding `--dry-run` to the command shows what GRYNZ was about to do.
 
 ## License
 
-GRYNZ is licensed under the [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE).
