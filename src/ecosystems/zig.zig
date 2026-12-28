@@ -10,6 +10,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .name = "Zig",
     .manifests = &.{"build.zig"},
     .release = true,
+    .targets = true,
     .plan = plan,
     .needs = needs,
     .covers = covers,
@@ -19,7 +20,12 @@ pub const ecosystem: eco.Ecosystem = .{
 fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     const release: []const []const u8 = if (r.release) &.{"--release=safe"} else &.{};
     const name: []const u8 = switch (r.action) {
-        .build => return eco.single(ctx, r, &tools.zig, &.{ &.{"build"}, release, r.args }, "build.zig"),
+        .build => {
+            if (r.target != null and !eco.contains(try ctx.readIn(r.dir, "build.zig"), "standardTargetOptions"))
+                return ctx.inapplicable("build.zig does not offer a choice of target (standardTargetOptions)", .{});
+            const wanted: []const []const u8 = if (r.target) |t| try ctx.arena.dupe([]const u8, &.{try ctx.print("-Dtarget={s}", .{t.zig()})}) else &.{};
+            return eco.single(ctx, r, &tools.zig, &.{ &.{"build"}, release, wanted, r.args }, "build.zig");
+        },
         .deps => return eco.single(ctx, r, &tools.zig, &.{ &.{ "build", "--fetch" }, r.args }, "build.zig.zon"),
         .fmt => return eco.single(ctx, r, &tools.zig, &.{ &.{"fmt"}, if (r.check) &.{"--check"} else &.{}, r.args, &.{"."} }, "build.zig"),
         .lint => return ctx.inapplicable("Zig has no separate linter; the compiler does that job", .{}),

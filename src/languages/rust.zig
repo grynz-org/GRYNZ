@@ -12,18 +12,23 @@ pub const language: lang.Language = .{
     .run_ext = &.{".rs"},
     .build = build,
     .run = run,
+    .targets = true,
     .tools = &.{ &tools.rustc, &tools.cargo },
 };
 
 fn build(ctx: *Context, request: lang.Request) Error!Plan {
     const flags = try lang.concat(ctx, &.{ try ctx.config.flags(ctx.arena, "rust"), request.args });
+    const triple = if (request.target) |t| try t.rust(ctx) else null;
+    const linker = if (request.target) |t| t.rustLinker() else null;
     return .one(ctx.arena, .{
         .tool = try tools.resolve(ctx, &tools.rustc),
         .args = try lang.concat(ctx, &.{
-            &.{ request.file, "-o", try lang.output(ctx, request, lang.exe_suffix) },
+            &.{ request.file, "-o", try lang.output(ctx, request, lang.suffix(request)) },
             // rustc on its own still defaults to the 2015 edition, and rejects
             // the option when it is given twice.
             if (hasEdition(flags)) &.{} else &.{"--edition=2021"},
+            if (triple) |name| &.{ "--target", name } else &.{},
+            if (linker) |name| &.{ "-C", try ctx.print("linker={s}", .{name}) } else &.{},
             if (request.release) &.{"-O"} else &.{},
             flags,
         }),

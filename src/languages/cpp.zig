@@ -12,14 +12,16 @@ pub const language: lang.Language = .{
     .run_ext = &.{ ".cpp", ".cc", ".cxx", ".c++" },
     .build = build,
     .run = run,
+    .targets = true,
     .tools = &.{&tools.cxx},
 };
 
 fn build(ctx: *Context, request: lang.Request) Error!Plan {
     return .one(ctx.arena, .{
-        .tool = try tools.resolve(ctx, &tools.cxx),
+        .tool = if (request.target != null) try tools.insideZig(ctx, "c++") else try tools.resolve(ctx, &tools.cxx),
         .args = try lang.concat(ctx, &.{
-            &.{ request.file, "-o", try lang.output(ctx, request, lang.exe_suffix) },
+            &.{ request.file, "-o", try lang.output(ctx, request, lang.suffix(request)) },
+            if (request.target) |t| &.{ "-target", t.zig() } else &.{},
             if (request.release) &.{"-O2"} else &.{},
             try ctx.config.flags(ctx.arena, "cpp"),
             request.args,

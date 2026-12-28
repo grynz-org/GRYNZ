@@ -13,6 +13,7 @@ const plans = @import("plan.zig");
 const process = @import("process.zig");
 const scaffold = @import("scaffold.zig");
 const setup = @import("setup.zig");
+const targets = @import("target.zig");
 const toolchain = @import("toolchain.zig");
 const watch = @import("watch.zig");
 const workspace = @import("workspace.zig");
@@ -83,6 +84,7 @@ const Job = struct {
                 .dir = job.dir,
                 .args = o.args,
                 .release = o.release,
+                .target = try targets.fromOption(ctx, o.platform),
                 .bin = o.bin,
                 .check = o.check,
             }, o.as);
@@ -90,7 +92,7 @@ const Job = struct {
         };
         if (o.bin != null or o.as != null) return ctx.fail(Exit.usage, "--bin and --as only apply to projects", .{});
         ctx.managed = try toolchain.forDir(ctx, job.dir, try eco.locate(ctx, job.dir));
-        const request: languages.Request = .{ .file = file, .out = o.out, .args = o.args, .entry = o.entry, .release = o.release };
+        const request: languages.Request = .{ .file = file, .out = o.out, .args = o.args, .entry = o.entry, .release = o.release, .target = try targets.fromOption(ctx, o.platform) };
         return switch (o.command) {
             .build => languages.build(ctx, request),
             .run => languages.run(ctx, request),
@@ -137,6 +139,7 @@ fn everything(ctx: *Context, options: cli.Options) Error!Status {
     const run: workspace.RunOptions = .{
         .action = std.meta.stringToEnum(eco.Action, @tagName(options.command)).?,
         .release = options.release,
+        .target = try targets.fromOption(ctx, options.platform),
         .args = options.args,
         .only = options.targets,
         .affected = affected,

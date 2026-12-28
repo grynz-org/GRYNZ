@@ -69,6 +69,11 @@ pub const Plan = struct {
 /// Renders a step the way a person would type it.
 pub fn display(arena: std.mem.Allocator, step: Step) ![]const u8 {
     var w: std.Io.Writer.Allocating = .init(arena);
+    for (step.env) |v| {
+        w.writer.print("{s}=", .{v.name}) catch return error.OutOfMemory;
+        writeWord(&w.writer, v.value) catch return error.OutOfMemory;
+        w.writer.writeByte(' ') catch return error.OutOfMemory;
+    }
     writeWord(&w.writer, step.tool.label) catch return error.OutOfMemory;
     const rest = [_][]const []const u8{ step.tool.argv[@min(1, step.tool.argv.len)..], step.args };
     for (rest) |words| for (words) |word| {

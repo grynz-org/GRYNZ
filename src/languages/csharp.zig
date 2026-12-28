@@ -14,6 +14,7 @@ pub const language: lang.Language = .{
     .run_ext = &.{".cs"},
     .build = build,
     .run = run,
+    .targets = true,
     .tools = &.{&tools.dotnet},
 };
 
@@ -22,6 +23,7 @@ fn build(ctx: *Context, request: lang.Request) Error!Plan {
         .tool = try dotnet(ctx),
         .args = try lang.concat(ctx, &.{
             &.{ "build", request.file, "--output", request.out orelse "." },
+            if (request.target) |t| &.{ "--runtime", t.dotnet() } else &.{},
             if (request.release) &.{ "--configuration", "Release" } else &.{},
             try ctx.config.flags(ctx.arena, "csharp"),
             request.args,

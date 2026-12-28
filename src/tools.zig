@@ -286,6 +286,14 @@ pub fn program(ctx: *Context, path: []const u8) !Resolved {
     return .{ .label = path, .argv = argv, .found = true, .spec = &local };
 }
 
+/// One of the compilers inside Zig, "cc" or "c++". Unlike the usual ones, they
+/// come with what building for other systems takes.
+pub fn insideZig(ctx: *Context, part: []const u8) !Resolved {
+    var tool = try resolve(ctx, &zig);
+    tool.argv = try std.mem.concat(ctx.arena, []const u8, &.{ tool.argv, &.{part} });
+    return tool;
+}
+
 /// Always returns something printable; check `found` before running it.
 pub fn resolve(ctx: *Context, spec: *const Spec) !Resolved {
     if (try ctx.config.tool(ctx.arena, spec.id)) |override| {

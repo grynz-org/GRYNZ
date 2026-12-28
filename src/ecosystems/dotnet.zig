@@ -16,6 +16,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .name = ".NET",
     .manifests = &.{ "*.csproj", "*.slnx", "*.sln", "*.fsproj", "*.vbproj" },
     .release = true,
+    .targets = true,
     .plan = plan,
     .needs = needs,
     .projectName = projectName,
@@ -99,7 +100,10 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             return eco.single(ctx, r, &tools.dotnet, &.{ &.{"format"}, try target(ctx, r, files), if (r.check) &.{"--verify-no-changes"} else &.{}, r.args }, reason);
         },
     };
-    const main = try eco.step(ctx, r, &tools.dotnet, &.{ try ctx.arena.dupe([]const u8, &.{verb}), try target(ctx, r, files), if (r.action == .deps) &.{} else release, r.args });
+    if (r.target != null and files.solutions.len > 0 and (r.args.len == 0 or !isProject(r.args[0])))
+        return ctx.fail(Exit.usage, "dotnet cannot build a whole solution for another system. Name one project, as in  grynz build --target linux -- src/App/App.csproj", .{});
+    const runtime: []const []const u8 = if (r.target) |t| try ctx.arena.dupe([]const u8, &.{ "--runtime", t.dotnet() }) else &.{};
+    const main = try eco.step(ctx, r, &tools.dotnet, &.{ try ctx.arena.dupe([]const u8, &.{verb}), try target(ctx, r, files), if (r.action == .deps) &.{} else release, runtime, r.args });
     if (r.action == .deps and try toolManifest(ctx, r.dir) != null) {
         const local = try eco.step(ctx, r, &tools.dotnet, &.{&.{ "tool", "restore" }});
         return .{ .steps = try ctx.arena.dupe(Step, &.{ main, local }), .reason = "a .NET project with tools of its own" };

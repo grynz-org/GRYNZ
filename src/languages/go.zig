@@ -12,6 +12,7 @@ pub const language: lang.Language = .{
     .run_ext = &.{".go"},
     .build = build,
     .run = run,
+    .targets = true,
     .tools = &.{&tools.go},
 };
 
@@ -19,11 +20,12 @@ fn build(ctx: *Context, request: lang.Request) Error!Plan {
     return .one(ctx.arena, .{
         .tool = try tools.resolve(ctx, &tools.go),
         .args = try lang.concat(ctx, &.{
-            &.{ "build", "-o", try lang.output(ctx, request, lang.exe_suffix) },
+            &.{ "build", "-o", try lang.output(ctx, request, lang.suffix(request)) },
             try ctx.config.flags(ctx.arena, "go"),
             request.args,
             &.{request.file},
         }),
+        .env = if (request.target) |t| try t.goEnv(ctx) else &.{},
     }, "compiles one file to a native executable");
 }
 

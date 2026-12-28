@@ -11,6 +11,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .name = "Cargo",
     .manifests = &.{"Cargo.toml"},
     .release = true,
+    .targets = true,
     .plan = plan,
     .needs = needs,
     .projectName = projectName,
@@ -22,7 +23,18 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     const release: []const []const u8 = if (r.release) &.{"--release"} else &.{};
     const bin: []const []const u8 = if (r.bin) |name| try ctx.arena.dupe([]const u8, &.{ "--bin", name }) else &.{};
     switch (r.action) {
-        .build => return eco.single(ctx, r, &tools.cargo, &.{ &.{"build"}, release, bin, r.args }, "Cargo.toml"),
+        .build => {
+            const triple = if (r.target) |t| try t.rust(ctx) else null;
+            var s = try eco.step(ctx, r, &tools.cargo, &.{ &.{"build"}, release, if (triple) |name| try ctx.arena.dupe([]const u8, &.{ "--target", name }) else &.{}, bin, r.args });
+            if (triple) |name| if (r.target.?.rustLinker()) |linker| {
+                const key = try std.ascii.allocUpperString(ctx.arena, try ctx.print("CARGO_TARGET_{s}_LINKER", .{name}));
+                std.mem.replaceScalar(u8, key, '-', '_');
+                // A linker the project or the user has chosen comes first.
+                if (ctx.env.get(key) == null and !try choosesLinker(ctx, r.dir, name))
+                    s.env = try ctx.arena.dupe(@import("../plan.zig").EnvVar, &.{.{ .name = key, .value = linker }});
+            };
+            return .one(ctx.arena, s, "Cargo.toml");
+        },
         .@"test" => return eco.single(ctx, r, &tools.cargo, &.{ &.{"test"}, release, r.args }, "Cargo.toml"),
         .deps => return eco.single(ctx, r, &tools.cargo, &.{ &.{"fetch"}, r.args }, "Cargo.toml"),
         .fmt => return eco.single(ctx, r, &tools.cargo, &.{ &.{"fmt"}, if (r.check) &.{"--check"} else &.{}, r.args }, "rustfmt"),
@@ -37,6 +49,13 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             return eco.single(ctx, r, &tools.cargo, &.{ &.{"run"}, release, bin, separator, r.args }, "Cargo.toml");
         },
     }
+}
+
+fn choosesLinker(ctx: *Context, dir: []const u8, triple: []const u8) !bool {
+    for ([_][]const u8{ ".cargo/config.toml", ".cargo/config" }) |name| {
+        if (eco.contains(try eco.fileAbove(ctx, dir, name), triple)) return true;
+    }
+    return false;
 }
 
 fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {

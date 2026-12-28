@@ -13,6 +13,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .id = "go",
     .name = "Go",
     .manifests = &.{"go.mod"},
+    .targets = true,
     .plan = plan,
     .needs = needs,
     .projectName = projectName,
@@ -22,8 +23,10 @@ pub const ecosystem: eco.Ecosystem = .{
 fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     switch (r.action) {
         .build => {
-            if (try isProgram(ctx, r.dir)) return eco.single(ctx, r, &tools.go, &.{ &.{"build"}, r.args, &.{"."} }, "go.mod, and this directory is a program");
-            return eco.single(ctx, r, &tools.go, &.{ &.{"build"}, r.args, &.{"./..."} }, "go.mod; compiles every package");
+            const program = try isProgram(ctx, r.dir);
+            var s = try eco.step(ctx, r, &tools.go, &.{ &.{"build"}, r.args, if (program) &.{"."} else &.{"./..."} });
+            if (r.target) |t| s.env = try t.goEnv(ctx);
+            return .one(ctx.arena, s, if (program) "go.mod, and this directory is a program" else "go.mod; compiles every package");
         },
         .@"test" => return eco.single(ctx, r, &tools.go, &.{ &.{"test"}, r.args, &.{"./..."} }, "go.mod"),
         .deps => return eco.single(ctx, r, &tools.go, &.{ &.{ "mod", "download" }, r.args }, "go.mod"),

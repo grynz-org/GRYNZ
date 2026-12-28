@@ -12,15 +12,17 @@ pub const language: lang.Language = .{
     .run_ext = &.{".zig"},
     .build = build,
     .run = run,
+    .targets = true,
     .tools = &.{&tools.zig},
 };
 
 fn build(ctx: *Context, request: lang.Request) Error!Plan {
-    const out = try lang.output(ctx, request, lang.exe_suffix);
+    const out = try lang.output(ctx, request, lang.suffix(request));
     return .one(ctx.arena, .{
         .tool = try tools.resolve(ctx, &tools.zig),
         .args = try lang.concat(ctx, &.{
             &.{ "build-exe", request.file, try ctx.print("-femit-bin={s}", .{out}) },
+            if (request.target) |t| &.{ "-target", t.zig() } else &.{},
             if (request.release) &.{"-OReleaseSafe"} else &.{},
             try ctx.config.flags(ctx.arena, "zig"),
             request.args,

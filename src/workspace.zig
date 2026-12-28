@@ -7,6 +7,7 @@ const eco = @import("ecosystem.zig");
 const plans = @import("plan.zig");
 const process = @import("process.zig");
 const Context = @import("context.zig").Context;
+const Target = @import("target.zig").Target;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 const Status = process.Status;
@@ -274,6 +275,7 @@ fn rejectDeclared(ctx: *Context, w: Workspace, loop: []const usize) Error!void {
 pub const RunOptions = struct {
     action: eco.Action,
     release: bool = false,
+    target: ?Target = null,
     args: []const []const u8 = &.{},
     /// Project paths to limit the run to.
     only: []const []const u8 = &.{},
@@ -344,6 +346,7 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
             .dir = node.dir,
             .args = options.args,
             .release = options.release and releases(node),
+            .target = if (compiles(node)) options.target else null,
             .everything = true,
             .check = options.check,
         }, null) catch |err| {
@@ -368,6 +371,12 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
 
 fn releases(node: Node) bool {
     for (node.projects) |p| if (p.ecosystem.release) return true;
+    return false;
+}
+
+/// Projects that run anywhere are simply built as always.
+fn compiles(node: Node) bool {
+    for (node.projects) |p| if (p.ecosystem.targets) return true;
     return false;
 }
 

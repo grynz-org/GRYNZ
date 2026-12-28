@@ -7,6 +7,7 @@ const Exit = @import("../context.zig").Exit;
 const Locate = @import("../plan.zig").Locate;
 const Plan = @import("../plan.zig").Plan;
 const Step = @import("../plan.zig").Step;
+const Target = @import("../target.zig").Target;
 const toml = @import("../toml.zig");
 
 pub const ecosystem: eco.Ecosystem = .{
@@ -14,6 +15,7 @@ pub const ecosystem: eco.Ecosystem = .{
     .name = "CMake",
     .manifests = &.{"CMakeLists.txt"},
     .release = true,
+    .targets = true,
     .plan = plan,
     .needs = needs,
     .ownsNested = ownsNested,
@@ -23,10 +25,14 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     // Single-config generators read CMAKE_BUILD_TYPE; Visual Studio and Xcode
     // read --config. Each ignores the other.
     const mode = if (r.release) "Release" else "Debug";
-    const configure = try eco.step(ctx, r, &tools.cmake, &.{ &.{ "-S", ".", "-B", "build" }, try ctx.arena.dupe([]const u8, &.{try ctx.print("-DCMAKE_BUILD_TYPE={s}", .{mode})}) });
-    const compile = try eco.step(ctx, r, &tools.cmake, &.{ try ctx.arena.dupe([]const u8, &.{ "--build", "build", "--config", mode }), if (r.bin) |name| try ctx.arena.dupe([]const u8, &.{ "--target", name }) else &.{}, if (r.action == .build) r.args else &.{} });
+    const where = if (r.target) |t| try ctx.print("build/{s}", .{t.name()}) else "build";
+    const configure = try eco.step(ctx, r, &tools.cmake, &.{
+        try ctx.arena.dupe([]const u8, &.{ "-S", ".", "-B", where, try ctx.print("-DCMAKE_BUILD_TYPE={s}", .{mode}) }),
+        if (r.target) |t| try crossOptions(ctx, t) else &.{},
+    });
+    const compile = try eco.step(ctx, r, &tools.cmake, &.{ try ctx.arena.dupe([]const u8, &.{ "--build", where, "--config", mode }), if (r.bin) |name| try ctx.arena.dupe([]const u8, &.{ "--target", name }) else &.{}, if (r.action == .build) r.args else &.{} });
     switch (r.action) {
-        .build => return .{ .steps = try ctx.arena.dupe(Step, &.{ configure, compile }), .reason = "CMakeLists.txt; output goes to build/" },
+        .build => return .{ .steps = try ctx.arena.dupe(Step, &.{ configure, compile }), .reason = try ctx.print("CMakeLists.txt; output goes to {s}/", .{where}) },
         .@"test" => {
             const check = try eco.step(ctx, r, &tools.ctest, &.{ try ctx.arena.dupe([]const u8, &.{ "--test-dir", "build", "-C", mode, "--output-on-failure" }), r.args });
             return .{ .steps = try ctx.arena.dupe(Step, &.{ configure, compile, check }), .reason = "CMakeLists.txt; CTest runs what was built" };
@@ -35,7 +41,9 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .lint => return ctx.inapplicable("CMake has no linter of its own", .{}),
         .clean => {
             // Only a directory that CMake set up, not any directory of that name.
-            const made = try ctx.existsIn(r.dir, "build/CMakeCache.txt");
+            const made = try ctx.existsIn(r.dir, "build/CMakeCache.txt") or for (try eco.subdirs(ctx, try ctx.join(&.{ r.dir, "build" }))) |name| {
+                if (try ctx.existsIn(r.dir, try ctx.print("build/{s}/CMakeCache.txt", .{name}))) break true;
+            } else false;
             return .{ .steps = &.{}, .reason = "the directory 'grynz build' uses", .remove = if (made) try eco.existing(ctx, r.dir, &.{"build"}) else &.{} };
         },
         .run => {
@@ -56,6 +64,31 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         },
         .deps => return ctx.inapplicable("CMake has no standard way to install dependencies", .{}),
     }
+}
+
+/// Zig stands in for the compiler, since it comes with what other systems need.
+fn crossOptions(ctx: *Context, t: Target) Error![]const []const u8 {
+    const zig = try tools.resolve(ctx, &tools.zig);
+    if (!zig.found) return ctx.fail(Exit.tool_missing, "building C and C++ for another system needs Zig:  grynz toolchain install zig", .{});
+    const path = try ctx.arena.dupe(u8, zig.argv[0]);
+    std.mem.replaceScalar(u8, path, '\\', '/');
+    return ctx.arena.dupe([]const u8, &.{
+        try ctx.print("-DCMAKE_SYSTEM_NAME={s}", .{switch (t.os) {
+            .linux => "Linux",
+            .macos => "Darwin",
+            .windows => "Windows",
+        }}),
+        try ctx.print("-DCMAKE_SYSTEM_PROCESSOR={s}", .{if (t.arch == .aarch64 and t.os != .linux) "arm64" else @tagName(t.arch)}),
+        try ctx.print("-DCMAKE_C_COMPILER={s};cc;-target;{s}", .{ path, t.zig() }),
+        try ctx.print("-DCMAKE_CXX_COMPILER={s};c++;-target;{s}", .{ path, t.zig() }),
+        // The archiver found here may not know the other system's format.
+        try ctx.print("-DCMAKE_C_ARCHIVE_CREATE=\"{s}\" ar qc <TARGET> <LINK_FLAGS> <OBJECTS>", .{path}),
+        try ctx.print("-DCMAKE_CXX_ARCHIVE_CREATE=\"{s}\" ar qc <TARGET> <LINK_FLAGS> <OBJECTS>", .{path}),
+        try ctx.print("-DCMAKE_C_ARCHIVE_APPEND=\"{s}\" ar q <TARGET> <LINK_FLAGS> <OBJECTS>", .{path}),
+        try ctx.print("-DCMAKE_CXX_ARCHIVE_APPEND=\"{s}\" ar q <TARGET> <LINK_FLAGS> <OBJECTS>", .{path}),
+        try ctx.print("-DCMAKE_C_ARCHIVE_FINISH=\"{s}\" ranlib <TARGET>", .{path}),
+        try ctx.print("-DCMAKE_CXX_ARCHIVE_FINISH=\"{s}\" ranlib <TARGET>", .{path}),
+    });
 }
 
 fn needs(ctx: *Context, dir: []const u8) Error![]const eco.Need {

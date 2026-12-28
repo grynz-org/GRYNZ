@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Context = @import("context.zig").Context;
+const Target = @import("target.zig").Target;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 const plans = @import("plan.zig");
@@ -37,6 +38,8 @@ pub const Request = struct {
     dir: []const u8,
     args: []const []const u8 = &.{},
     release: bool = false,
+    /// `build` only: the system to build for, when it is not this one.
+    target: ?Target = null,
     /// Which program to run when a project has several.
     bin: ?[]const u8 = null,
     /// `fmt` only: report unformatted files instead of changing them.
@@ -174,6 +177,8 @@ pub const Ecosystem = struct {
     manifests: []const []const u8,
     /// Whether --release means something here.
     release: bool = false,
+    /// Whether --target does.
+    targets: bool = false,
     /// Fails with an explanation when the project cannot do what was asked.
     plan: *const fn (*Context, Request) Error!Plan,
     needs: *const fn (*Context, []const u8) Error![]const Need,
@@ -310,6 +315,8 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
         const nearest = if (words.len > 0 and inside) try locate(ctx, start) else &.{};
         // A nested project keeps its own commands.
         if (words.len > 0 and inside and (nearest.len == 0 or std.mem.eql(u8, nearest[0].dir, root))) {
+            // Quietly building for the wrong system would be worse.
+            if (request.target != null) return ctx.fail(Exit.usage, "grynz.toml replaces 'build', so --target cannot reach the compiler", .{});
             ctx.managed = try toolchain.forDir(ctx, root, nearest);
             var plan = try custom(ctx, root, words, request.args);
             plan.managed = ctx.managed;
@@ -352,6 +359,8 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
         const only = usable.items[0];
         if (request.release and !only.project.?.ecosystem.release)
             return ctx.fail(Exit.usage, "--release has no meaning for {s} projects", .{only.project.?.ecosystem.name});
+        if (request.target != null and !only.project.?.ecosystem.targets)
+            return ctx.fail(Exit.usage, "--target has no meaning for {s} projects", .{only.project.?.ecosystem.name});
         return only;
     }
     // The people who wrote a "clean" target for their Python project meant it.
@@ -366,7 +375,8 @@ pub fn choose(ctx: *Context, start: []const u8, request: Request, as: ?[]const u
             ctx.failure = failure;
             continue;
         };
-        if (request.release) return ctx.fail(Exit.usage, "--release has no meaning for {s}", .{e.name});
+        if (request.release or request.target != null)
+            return ctx.fail(Exit.usage, "{s} has no meaning for {s}", .{ if (request.release) "--release" else "--target", e.name });
         plan.managed = ctx.managed;
         return .{ .project = try describe(ctx, e, r.dir), .plan = plan };
     };

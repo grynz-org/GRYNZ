@@ -404,6 +404,56 @@ test ".NET, PHP and Ruby projects know their dependencies and versions" {
     _ = try position(again.out, "8.0.210, wants >=8.0.204 <8.0.300 (global.json)");
 }
 
+test "building for another system" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&(all_tools ++ [_][]const u8{"rustc"}), "");
+    const a = s.arena.allocator();
+    for ([_][]const u8{ "a.c", "a.cpp", "a.rs", "a.go", "a.zig", "a.java", "a.py" }) |name| try s.write(name, "");
+    const files = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "a.c", "linux-arm64", "[a.c] [-o] [a] [-target] [aarch64-linux-musl]" },
+        .{ "a.cpp", "windows-x64", "[a.cpp] [-o] [a.exe] [-target] [x86_64-windows-gnu]" },
+        .{ "a.zig", "macos-arm64", "[a.zig] [-femit-bin=a] [-target] [aarch64-macos]" },
+        .{ "a.rs", "linux-arm64", "[--target] [aarch64-unknown-linux-musl]" },
+        .{ "a.go", "macos-x64", "GOOS=darwin GOARCH=amd64" },
+    };
+    for (files) |f| {
+        const result = try s.run(&.{ "build", f[0], "--target", f[1] });
+        errdefer std.debug.print("{s} for {s}:\n{s}{s}\n", .{ f[0], f[1], result.out, result.err });
+        try testing.expectEqual(0, result.code);
+        const text = try std.mem.concat(a, u8, &.{ result.out, result.err });
+        try testing.expect(std.mem.indexOf(u8, text, f[2]) != null);
+    }
+    try s.expect(&.{ "build", "a.java", "-t", "linux" }, 2, "--target has no meaning for Java files");
+    try s.expect(&.{ "build", "a.c", "-t", "beos" }, 2, "unknown target 'beos'");
+    try s.expect(&.{ "run", "-t", "linux", "a.c" }, 2, "--target");
+
+    try s.write("rs/Cargo.toml", "[package]\nname='a'\n");
+    try s.write("zig/build.zig", "");
+    try s.write("zig2/build.zig", "b.standardTargetOptions(.{})");
+    try s.write("cc/CMakeLists.txt", "");
+    try s.write("cs/a.csproj", "<Project/>");
+    try s.write("js/package.json", "{\"scripts\":{\"build\":\"x\"}}");
+    try s.expect(&.{ "build", "rs", "-t", "linux-arm64" }, 0, "fake: [build] [--target] [aarch64-unknown-linux-musl]");
+    try s.expect(&.{ "build", "zig", "-t", "linux" }, 2, "does not offer a choice of target");
+    try s.expect(&.{ "build", "zig2", "-t", "linux-x64" }, 0, "fake: [build] [-Dtarget=x86_64-linux-musl]");
+    try s.expect(&.{ "build", "cs", "-t", "windows-arm64" }, 0, "[--runtime] [win-arm64]");
+    try s.expect(&.{ "build", "js", "-t", "linux" }, 2, "--target has no meaning for Node.js projects");
+    try s.expect(&.{ "build", "cc", "-t", "macos-arm64" }, 0, "[-B] [build/macos-arm64]");
+    // Projects for one computer and for another are cleaned alike.
+    try s.write("cc/build/macos-arm64/CMakeCache.txt", "");
+    try s.expect(&.{ "clean", "cc" }, 0, "");
+    try testing.expect(!s.exists("cc/build"));
+    try s.expect(&.{ "build", "--all", "-n", "-t", "linux" }, 0, " run build\n");
+
+    try s.write("rs/.cargo/config.toml", "[target.aarch64-unknown-linux-musl]\nlinker = 'mine'\n");
+    const own = try s.run(&.{ "build", "rs", "-n", "-t", "linux-arm64" });
+    try testing.expect(std.mem.indexOf(u8, own.out, "LINKER") == null);
+    try s.write("own/grynz.toml", "[commands]\nbuild = \"cargo x\"\n");
+    try s.write("own/Cargo.toml", "");
+    try s.expect(&.{ "build", "own", "-t", "linux" }, 2, "--target cannot reach the compiler");
+}
+
 test "CMake programs are found through its file API" {
     const s = try Sandbox.init();
     defer s.deinit();

@@ -8,6 +8,7 @@ const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 const Plan = @import("plan.zig").Plan;
 const Step = @import("plan.zig").Step;
+const Target = @import("target.zig").Target;
 const tools = @import("tools.zig");
 
 pub const Request = struct {
@@ -19,6 +20,8 @@ pub const Request = struct {
     /// Function to call; Erlang only.
     entry: ?[]const u8 = null,
     release: bool = false,
+    /// The system to build for, when it is not this one.
+    target: ?Target = null,
 };
 
 pub const Planner = *const fn (*Context, Request) Error!Plan;
@@ -30,6 +33,8 @@ pub const Language = struct {
     run_ext: []const []const u8 = &.{},
     build: ?Planner = null,
     run: ?Planner = null,
+    /// Whether --target means something here.
+    targets: bool = false,
     /// Tools `grynz doctor` reports for this language.
     tools: []const *const tools.Spec,
 };
@@ -67,7 +72,10 @@ pub fn build(ctx: *Context, request: Request) Error!Plan {
     const ext = std.fs.path.extension(request.file);
     try requireFile(ctx, request.file);
     for (all) |l| {
-        if (has(l.build_ext, ext)) return l.build.?(ctx, request);
+        if (has(l.build_ext, ext)) {
+            if (request.target != null and !l.targets) return ctx.fail(Exit.usage, "--target has no meaning for {s} files", .{l.name});
+            return l.build.?(ctx, request);
+        }
         if (has(l.run_ext, ext)) return ctx.fail(
             Exit.usage,
             "{s} files do not need building. Run it directly:  grynz run {s}",
@@ -98,14 +106,19 @@ fn unsupported(ctx: *Context, file: []const u8) Error {
 
 pub const exe_suffix = if (builtin.os.tag == .windows) ".exe" else "";
 
+/// What programs are called on the system being built for.
+pub fn suffix(request: Request) []const u8 {
+    return if (request.target) |t| t.exeSuffix() else exe_suffix;
+}
+
 /// "src/main.c" -> "main"
 pub fn stem(file: []const u8) []const u8 {
     return std.fs.path.stem(file);
 }
 
 /// Where a build writes "<stem><suffix>".
-pub fn output(ctx: *Context, request: Request, suffix: []const u8) ![]const u8 {
-    const name = try std.mem.concat(ctx.arena, u8, &.{ stem(request.file), suffix });
+pub fn output(ctx: *Context, request: Request, ending: []const u8) ![]const u8 {
+    const name = try std.mem.concat(ctx.arena, u8, &.{ stem(request.file), ending });
     return if (request.out) |dir| ctx.join(&.{ dir, name }) else name;
 }
 

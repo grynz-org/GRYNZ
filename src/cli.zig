@@ -28,6 +28,8 @@ pub const Options = struct {
     check: bool = false,
     no_cache: bool = false,
     release: bool = false,
+    /// --target; `target` below is a file or directory.
+    platform: ?[]const u8 = null,
     dry_run: bool = false,
     json: bool = false,
     quiet: bool = false,
@@ -60,6 +62,7 @@ pub const flags = [_]Flag{
     .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many_or_setup, .help = "with --all, continue after a failure" },
     .{ .long = "--no-cache", .field = "no_cache", .commands = &many, .help = "with --all, neither read nor write the cache" },
     .{ .long = "--release", .short = "-r", .field = "release", .commands = &.{ .build, .run, .@"test" }, .help = "build with optimizations" },
+    .{ .long = "--target", .short = "-t", .field = "platform", .commands = &.{.build}, .help = "build for another system: linux, macos or windows, with -x64 or -arm64" },
     .{ .long = "--bin", .short = "-b", .field = "bin", .commands = &.{ .build, .run }, .help = "which program or script to use" },
     .{ .long = "--as", .field = "as", .help = "which ecosystem, when a directory has several" },
     .{ .long = "--out", .short = "-o", .field = "out", .commands = &.{ .build, .run }, .help = "output directory for a single file" },
