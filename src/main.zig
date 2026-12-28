@@ -73,6 +73,7 @@ fn wantsColor(io: std.Io, env: *const std.process.Environ.Map) bool {
 test {
     _ = app;
     _ = @import("target.zig");
+    _ = @import("upgrade.zig");
     _ = @import("toml.zig");
     _ = @import("version.zig");
     _ = @import("plan.zig");

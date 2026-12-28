@@ -34,6 +34,10 @@ pub fn main(ctx: *Context, argv: []const []const u8) Error!Status {
         .completions => return printCompletions(ctx, options),
         .toolchain => return toolchains(ctx, options),
         .cache => return caches(ctx, options),
+        .upgrade => {
+            if (options.targets.len > 0) return ctx.fail(Exit.usage, "'grynz upgrade' takes no arguments; it always installs the newest release", .{});
+            try @import("upgrade.zig").run(ctx, options.check);
+        },
         else => {
             try config.load(ctx, try configFrom(ctx, options), options.profile);
             return switch (options.command) {

@@ -23,9 +23,9 @@ const Value = std.json.Value;
 const os = builtin.os.tag;
 const arch = builtin.cpu.arch;
 
-const Kind = enum { zip, tar_gz, tar_xz };
+pub const Kind = enum { zip, tar_gz, tar_xz };
 
-const Download = struct {
+pub const Download = struct {
     version: []const u8,
     url: []const u8,
     /// SHA-256 or SHA-512, in hexadecimal.
@@ -49,7 +49,7 @@ const Source = struct {
 /// "{v}" in `file` stands for the version.
 const Github = struct { repository: []const u8, tag_prefix: []const u8, file: []const u8 };
 
-const archive_ext = if (os == .windows) ".zip" else ".tar.gz";
+pub const archive_ext = if (os == .windows) ".zip" else ".tar.gz";
 
 const sources = [_]Source{
     .{ .name = "zig", .about = "Zig, which also compiles C and C++", .tool = &tools.zig, .find = findZig },
@@ -260,14 +260,32 @@ pub fn installMatching(ctx: *Context, name: []const u8, wanted: ?[]const u8) Err
         ctx.out.print("{s} {s} is already installed\n", .{ name, download.version }) catch {};
         return download.version;
     }
-    if (download.checksum.len != 64 and download.checksum.len != 128) return ctx.fail(Exit.failure, "no usable checksum was published for {s}, so it was not installed", .{download.url});
-
     const cwd = std.Io.Dir.cwd();
     try removeAbandoned(ctx, dir);
     var bytes: [6]u8 = undefined;
     ctx.io.random(&bytes);
     const work = try ctx.join(&.{ dir, try ctx.print(".partial-{s}", .{&std.fmt.bytesToHex(bytes, .lower)}) });
     defer cwd.deleteTree(ctx.io, work) catch {};
+    const from = try obtain(ctx, name, download, work);
+    // std's zip reader drops Unix permissions, so launchers lose their x bit.
+    if (os != .windows and download.kind == .zip) {
+        const bin = try ctx.join(&.{ from, source.bin });
+        for (try eco.entries(ctx, bin, .file)) |file| {
+            cwd.setFilePermissions(ctx.io, try ctx.join(&.{ bin, file }), .executable_file, .{}) catch |err|
+                return ctx.fail(Exit.failure, "cannot make {s} executable: {t}", .{ file, err });
+        }
+    }
+    cwd.rename(from, cwd, target, ctx.io) catch |err| return ctx.fail(Exit.failure, "cannot move the toolchain to {s}: {t}", .{ target, err });
+    ctx.out.print("installed {s} {s} in {s}\n", .{ name, download.version, target }) catch {};
+    return download.version;
+}
+
+/// Downloads, verifies and unpacks into `work`, which the caller deletes.
+/// Returns the directory with the contents.
+pub fn obtain(ctx: *Context, name: []const u8, download: Download, work: []const u8) Error![]const u8 {
+    if (download.checksum.len != 64 and download.checksum.len != 128) return ctx.fail(Exit.failure, "no usable checksum was published for {s}, so it was not installed", .{download.url});
+
+    const cwd = std.Io.Dir.cwd();
     const unpacked = try ctx.join(&.{ work, "files" });
     cwd.createDirPath(ctx.io, unpacked) catch |err| return ctx.fail(Exit.failure, "cannot create {s}: {t}", .{ unpacked, err });
 
@@ -284,18 +302,7 @@ pub fn installMatching(ctx: *Context, name: []const u8, wanted: ?[]const u8) Err
     // Most archives hold just one top-level directory; keep its contents.
     const inside = try eco.subdirs(ctx, unpacked);
     const alone = inside.len == 1 and (try eco.entries(ctx, unpacked, .file)).len == 0;
-    const from = if (alone) try ctx.join(&.{ unpacked, inside[0] }) else unpacked;
-    // std's zip reader drops Unix permissions, so launchers lose their x bit.
-    if (os != .windows and download.kind == .zip) {
-        const bin = try ctx.join(&.{ from, source.bin });
-        for (try eco.entries(ctx, bin, .file)) |file| {
-            cwd.setFilePermissions(ctx.io, try ctx.join(&.{ bin, file }), .executable_file, .{}) catch |err|
-                return ctx.fail(Exit.failure, "cannot make {s} executable: {t}", .{ file, err });
-        }
-    }
-    cwd.rename(from, cwd, target, ctx.io) catch |err| return ctx.fail(Exit.failure, "cannot move the toolchain to {s}: {t}", .{ target, err });
-    ctx.out.print("installed {s} {s} in {s}\n", .{ name, download.version, target }) catch {};
-    return download.version;
+    return if (alone) try ctx.join(&.{ unpacked, inside[0] }) else unpacked;
 }
 
 /// Deletes downloads that were interrupted more than a day ago. Newer ones may
@@ -379,7 +386,7 @@ fn fetchText(ctx: *Context, url: []const u8) Error![]const u8 {
     return w.written();
 }
 
-fn fetchJson(ctx: *Context, url: []const u8) Error!Value {
+pub fn fetchJson(ctx: *Context, url: []const u8) Error!Value {
     return std.json.parseFromSliceLeaky(Value, ctx.arena, try fetchText(ctx, url), .{}) catch
         ctx.fail(Exit.failure, "{s} did not return valid JSON", .{url});
 }
@@ -575,7 +582,7 @@ fn findPython(ctx: *Context, wanted: ?[]const u8) Error!Download {
     return found orelse noMatch(ctx, "Python", wanted);
 }
 
-fn digest(asset: Value) []const u8 {
+pub fn digest(asset: Value) []const u8 {
     const text = string(asset, &.{"digest"});
     return if (std.mem.startsWith(u8, text, "sha256:")) text["sha256:".len..] else "";
 }

@@ -6,7 +6,7 @@ const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 
-pub const Command = enum { info, new, setup, build, run, @"test", lint, fmt, clean, deps, doctor, graph, toolchain, cache, completions, help, version };
+pub const Command = enum { info, new, setup, build, run, @"test", lint, fmt, clean, deps, doctor, graph, toolchain, cache, upgrade, completions, help, version };
 
 pub const Options = struct {
     command: Command = .info,
@@ -57,7 +57,7 @@ pub const flags = [_]Flag{
     .{ .long = "--all", .short = "-a", .field = "all", .commands = &many, .help = "every project in the repository, in dependency order" },
     .{ .long = "--changed", .short = "-c", .field = "changed", .commands = &many, .help = "like --all, but only what your changes affect" },
     .{ .long = "--since", .field = "since", .commands = &many, .help = "like --changed, compared with this branch or commit" },
-    .{ .long = "--check", .field = "check", .commands = &.{.fmt}, .help = "report unformatted files instead of changing them" },
+    .{ .long = "--check", .field = "check", .commands = &.{ .fmt, .upgrade }, .help = "only report: unformatted files, or a newer grynz" },
     .{ .long = "--jobs", .short = "-j", .field = "jobs", .commands = &many_or_setup, .help = "projects to run at once with --all" },
     .{ .long = "--keep-going", .short = "-k", .field = "keep_going", .commands = &many_or_setup, .help = "with --all, continue after a failure" },
     .{ .long = "--no-cache", .field = "no_cache", .commands = &many, .help = "with --all, neither read nor write the cache" },
@@ -172,6 +172,7 @@ pub const command_help = [_]struct { []const u8, []const u8, []const u8 }{
     .{ "graph", "", "list the repository's projects and their dependencies" },
     .{ "toolchain", "list|install|remove", "manage toolchains installed by GRYNZ" },
     .{ "cache", "[clear]", "show or delete the build cache" },
+    .{ "upgrade", "", "replace grynz itself with the newest release" },
     .{ "completions", "<shell>", "print completions for bash, zsh, fish or powershell" },
     .{ "help", "", "show this text" },
 };
