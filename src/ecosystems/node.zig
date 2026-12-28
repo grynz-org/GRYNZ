@@ -106,7 +106,10 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .deps, .fmt => unreachable,
     };
     for (choices) |name| {
-        if (script(doc, name) == null) continue;
+        const text = script(doc, name) orelse continue;
+        // Vue's "lint" is `eslint . --fix`, but looking for problems must not
+        // change files. The linter itself is asked instead, below.
+        if (r.action == .lint and changesFiles(text)) continue;
         const pm = try packageManager(ctx, r.dir);
         // Only npm needs a separator before script arguments.
         const separator: []const []const u8 = if (pm.manager == .npm and r.args.len > 0) &.{"--"} else &.{};
@@ -118,6 +121,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         if (try ctx.existsIn(r.dir, main)) return eco.single(ctx, r, &tools.node, &.{ &.{main}, r.args }, "\"main\" in package.json");
     };
     if (r.action == .lint) for (linters) |tool| if (dependsOn(doc, tool[0])) return local(ctx, r, tool[1], tool[2..], tool[0]);
+    if (r.action == .lint and script(doc, "lint") != null) return ctx.inapplicable("the \"lint\" script in package.json changes files, and there is no other linter GRYNZ knows", .{});
     if (r.action == .clean) return ctx.inapplicable("package.json has no clean script. List what the build produces as  outputs  in grynz.toml to have it deleted", .{});
     return ctx.inapplicable("package.json has no {s} script", .{try std.mem.join(ctx.arena, " or ", choices)});
 }
@@ -162,6 +166,12 @@ fn only(text: []const u8) bool {
         // `turbo run format:check` and the like.
         if (std.mem.endsWith(u8, word, ":check") or std.mem.endsWith(u8, word, ":ci")) return true;
     }
+    return false;
+}
+
+fn changesFiles(text: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, text, " \t");
+    while (words.next()) |word| if (std.mem.eql(u8, word, "--fix") or std.mem.eql(u8, word, "--write")) return true;
     return false;
 }
 

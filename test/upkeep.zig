@@ -35,6 +35,8 @@ const cases = [_]Case{
     .{ .files = &.{.{ "pom.xml", "spotless-maven-plugin" }}, .argv = &.{"fmt"}, .want = "fake: [spotless:apply]" },
     .{ .files = &.{.{ "build.gradle", "alias(libs.plugins.detekt)" }}, .argv = &.{"lint"}, .want = "fake: [detekt]" },
     .{ .files = &.{.{ "build.gradle", "spotless { kotlin { ktlint() } }" }}, .argv = &.{"lint"}, .want = "sets up a linter", .code = 2 },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"eslint . --fix\"},\"devDependencies\":{\"eslint\":\"9\"}}" }}, .argv = &.{ "lint", "-n" }, .want = "eslint ." },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"mine --fix\"}}" }}, .argv = &.{"lint"}, .want = "changes files", .code = 2 },
     .{ .files = &.{.{ "mix.exs", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format] [--check-formatted]" },
     .{ .files = &.{.{ "rebar.config", "{project_plugins, [erlfmt]}." }}, .argv = &.{"fmt"}, .want = "fake: [fmt] [--write]" },
     .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "lint", "--check" }, .want = "--check does not apply", .code = 2 },
@@ -152,6 +154,7 @@ test "clean stays inside the project when links lead out of it" {
     const s = try Sandbox.init();
     defer s.deinit();
     try s.fakeTools(&all_tools, "[project.web]\noutputs = ['link/sub']\n");
+    try start(s);
     try s.write("web/package.json", "{}");
     try s.write("outside/sub/precious.txt", "");
     try s.write("tool/build.zig", "");
