@@ -41,14 +41,18 @@ pub fn build(b: *std.Build) void {
     const paths = b.addOptions();
     paths.addOptionPath("grynz", exe.getEmittedBin());
     paths.addOptionPath("fake", fake_tool.getEmittedBin());
-    const integration = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("test/integration.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    integration.root_module.addOptions("paths", paths);
     const integration_step = b.step("test-cli", "Run the grynz binary against temporary projects");
-    integration_step.dependOn(&b.addRunArtifact(integration).step);
+    // Separate programs, so they run at the same time.
+    for ([_][]const u8{ "files", "projects", "toolchains", "watch" }) |name| {
+        const part = b.addTest(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("test/{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        part.root_module.addOptions("paths", paths);
+        integration_step.dependOn(&b.addRunArtifact(part).step);
+    }
 }
