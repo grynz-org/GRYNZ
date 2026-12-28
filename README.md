@@ -36,6 +36,7 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 | `grynz graph` | List the repository's projects and what they depend on |
 | `grynz toolchain list\|install\|remove` | Manage toolchains installed by GRYNZ |
 | `grynz cache [clear]` | Show or delete the build cache |
+| `grynz upgrade` | Replace GRYNZ itself with the newest release; `--check` only looks |
 | `grynz completions <shell>` | Print completions for Bash, Zsh, Fish or PowerShell |
 
 `grynz help` lists every option. Three rules cover most of it:
@@ -264,6 +265,7 @@ src/
   plan.zig, process.zig        what to run, and running it
   scaffold.zig                 starting a project
   target.zig                   the systems --target can build for
+  upgrade.zig                  replacing grynz with a newer release
   workspace.zig, cache.zig     --all and the build cache
   toolchain.zig, doctor.zig    installing and checking tools
   setup.zig                    preparing a cloned repository
