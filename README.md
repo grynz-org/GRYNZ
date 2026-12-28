@@ -58,6 +58,9 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 | TypeScript | JavaScript, type-checked | yes, without type checking | `tsc` to build; `node`, or `tsx`, `bun` or `deno` with an older Node.js, to run |
 | Erlang | `.beam` | `.erl`, `.beam`; `--entry` picks the function | `erlc`, `erl` |
 | Elixir | `.beam` | `.ex`, `.exs` | `elixirc`, `elixir` |
+| C# | .NET program | compile and run | `dotnet`, version 10 or newer |
+| PHP | – | yes | `php` |
+| Ruby | – | yes | `ruby` |
 
 `--out <dir>` chooses where `build` puts its result. `run` compiles into a temporary directory and removes it afterwards.
 
@@ -77,6 +80,12 @@ GRYNZ looks for a manifest in the current directory, then in the ones above it.
 | `build.gradle`, `build.gradle.kts` | Gradle, through `gradlew` when present |
 | `mix.exs` | Mix |
 | `rebar.config` | Rebar3 |
+| `*.sln`, `*.slnx`, `*.csproj`, `*.fsproj`, `*.vbproj` | .NET: C#, F# and Visual Basic |
+| `composer.json` | Composer, PHPUnit or Pest, Laravel's `artisan` |
+| `Gemfile` | Bundler, with RSpec, Rake and Rails |
+| `Makefile`, `justfile` | the target or recipe of that name, where nothing above applies |
+
+A `Makefile` or `justfile` often sits beside one of the others. Then it fills gaps: if a Python project has no way to `clean` but its `Makefile` does, that is what runs. `--as make` prefers it for one command. With `--all`, a `Makefile` above or inside another project is left out: it usually just calls the others, or regenerates files for them. Name its directory under `[project."..."]` in `grynz.toml` to include it.
 
 When the answer is not clear, such as two lockfiles, several programs, or two manifests that both apply, GRYNZ says so and asks you to choose instead of guessing. Where both are needed, as with the dependencies of a Rust and Node.js project, it does both. Not every command exists everywhere: CMake, for example, does not record which program to run.
 
@@ -95,6 +104,11 @@ GRYNZ uses what the project has set up, and does not pick a linter or formatter 
 | Gradle | detekt or ktlint, if configured | Spotless or ktlint, if configured |
 | Mix | Credo, if it is a dependency | `mix format` |
 | Rebar3 | rebar3_lint, if configured | erlfmt, if configured |
+| .NET | – | `dotnet format`, or CSharpier if it is one of the project's tools |
+| PHP | the `lint` script, else PHPStan, Psalm or PHP_CodeSniffer, if configured | the formatting script, else Pint or PHP-CS-Fixer |
+| Ruby | RuboCop or Standard | the same |
+
+`lint` only reports. A `lint` script that changes files, such as `eslint . --fix`, is passed over in favour of the linter itself.
 
 `clean` runs the build tool's own command, or the `clean` script of a Node.js project. For Zig and CMake it deletes the build directories. It also deletes the `outputs` listed in `grynz.toml`, but never anything outside the project or containing files that git tracks. `--dry-run` shows what would go.
 
@@ -142,11 +156,11 @@ grynz toolchain install node@22     # the newest 22.x, and make it the default
 grynz toolchain list
 ```
 
-Zig, Go, Node.js, Python, Java, Kotlin, Bun, pnpm, uv and CMake come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published SHA-256 before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. The Linux builds of Python and Node.js need glibc.
+Zig, Go, Node.js, Python, Java, Kotlin, Bun, pnpm, uv, CMake, .NET and just come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published checksum before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. The Linux builds of Python and Node.js need glibc.
 
 Rust is the exception: `grynz toolchain install rust` uses `rustup`, installing it first if necessary, in its usual place in your home directory.
 
-Without a C or C++ compiler, GRYNZ compiles single files with `zig cc`. Erlang, Elixir, Gradle, Maven, Poetry and Yarn have to be installed another way.
+Without a C or C++ compiler, GRYNZ compiles single files with `zig cc`. Erlang, Elixir, PHP, Ruby, Gradle, Maven, Poetry and Yarn have to be installed another way.
 
 ## Configuration
 
@@ -182,6 +196,7 @@ ignore = ["src/version.txt"]  # rewritten by the build itself
 ecosystem = "node"            # when a directory has several manifests
 depends = ["libs/core"]       # a dependency the manifests do not show
 outputs = ["dist"]            # turns on build caching
+solution = "App.sln"          # for .NET, when a directory has several
 ```
 
 GRYNZ keeps toolchains and the cache in `%LOCALAPPDATA%\grynz` on Windows and `~/.local/share/grynz` elsewhere. Set `GRYNZ_HOME` to move them.
