@@ -229,6 +229,8 @@ outputs = ["dist"]            # turns on build caching
 solution = "App.sln"          # for .NET, when a directory has several
 ```
 
+The closest `grynz.toml` counts, starting from the file or directory you name.
+
 GRYNZ keeps toolchains and the cache in `%LOCALAPPDATA%\grynz` on Windows and `~/.local/share/grynz` elsewhere. Set `GRYNZ_HOME` to move them.
 
 ## Build from source
