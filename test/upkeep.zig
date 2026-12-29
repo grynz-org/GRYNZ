@@ -1,7 +1,6 @@
 //! lint, fix, fmt, clean and --changed.
 
 const std = @import("std");
-const paths = @import("paths");
 const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 const io = testing.io;

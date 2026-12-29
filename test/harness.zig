@@ -14,6 +14,10 @@ pub const Sandbox = struct {
     tmp: testing.TmpDir,
     arena: std.heap.ArenaAllocator,
     root: []const u8 = "",
+    /// The programs under test. The build may name them relative to its own
+    /// directory, but tests run them from other places.
+    grynz: []const u8 = "",
+    fake: []const u8 = "",
     env: std.process.Environ.Map,
 
     pub fn init() !*Sandbox {
@@ -25,11 +29,15 @@ pub const Sandbox = struct {
         };
         const a = s.arena.allocator();
         s.root = try s.tmp.dir.realPathFileAlloc(io, ".", a);
+        s.grynz = try std.Io.Dir.cwd().realPathFileAlloc(io, paths.grynz, a);
+        s.fake = try std.Io.Dir.cwd().realPathFileAlloc(io, paths.fake, a);
         try s.env.put("GRYNZ_HOME", try std.fs.path.join(a, &.{ s.root, ".home" }));
         try s.env.put("NO_COLOR", "1");
         // Marks the edge of the "repository" so the search for manifests and
         // grynz.toml never reaches GRYNZ's own checkout.
         try s.write(".git/HEAD", "ref: refs/heads/main\n");
+        // With these it is an empty repository to git as well.
+        for ([_][]const u8{ ".git/objects", ".git/refs" }) |dir| try s.tmp.dir.createDirPath(io, dir);
         return s;
     }
 
@@ -58,7 +66,7 @@ pub const Sandbox = struct {
     pub fn fakeTools(s: *Sandbox, names: []const []const u8, extra: []const u8) !void {
         var w: std.Io.Writer.Allocating = .init(s.arena.allocator());
         try w.writer.writeAll("[tools]\n");
-        for (names) |name| try w.writer.print("{s} = '{s}'\n", .{ name, paths.fake });
+        for (names) |name| try w.writer.print("{s} = '{s}'\n", .{ name, s.fake });
         try w.writer.writeAll(extra);
         try s.write("grynz.toml", w.written());
     }
@@ -70,7 +78,7 @@ pub const Sandbox = struct {
     pub fn runIn(s: *Sandbox, dir: []const u8, argv: []const []const u8) !Result {
         const a = s.arena.allocator();
         const result = try std.process.run(a, io, .{
-            .argv = try std.mem.concat(a, []const u8, &.{ &.{paths.grynz}, argv }),
+            .argv = try std.mem.concat(a, []const u8, &.{ &.{s.grynz}, argv }),
             .cwd = .{ .path = try std.fs.path.join(a, &.{ s.root, dir }) },
             .environ_map = &s.env,
             .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },

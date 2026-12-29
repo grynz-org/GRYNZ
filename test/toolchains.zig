@@ -2,7 +2,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const paths = @import("paths");
 const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 const io = testing.io;
@@ -14,7 +13,7 @@ fn program(s: *Sandbox, dir: []const u8, name: []const u8, version: []const u8) 
     const a = s.arena.allocator();
     const path = try std.fmt.allocPrint(a, "{s}/{s}{s}", .{ dir, name, exe });
     try s.tmp.dir.createDirPath(io, dir);
-    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), paths.fake, s.tmp.dir, path, io, .{});
+    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), s.fake, s.tmp.dir, path, io, .{});
     try s.write(try std.fmt.allocPrint(a, "{s}.version", .{path}), version);
 }
 
@@ -96,7 +95,7 @@ test "projects with different versions run side by side" {
     const s = try Sandbox.init();
     defer s.deinit();
     try machine(s);
-    try s.write("grynz.toml", try std.fmt.allocPrint(s.arena.allocator(), "[tools]\nnpm = '{s}'\n", .{paths.fake}));
+    try s.write("grynz.toml", try std.fmt.allocPrint(s.arena.allocator(), "[tools]\nnpm = '{s}'\n", .{s.fake}));
     for ([_][2][]const u8{ .{ "a", "^20" }, .{ "b", "^22" }, .{ "c", "*" } }) |p| {
         try s.write(try std.fmt.allocPrint(s.arena.allocator(), "{s}/package.json", .{p[0]}), try std.fmt.allocPrint(s.arena.allocator(),
             \\{{"engines":{{"node":"{s}"}},"scripts":{{"build":"x"}}}}
@@ -116,7 +115,7 @@ test "doctor and setup agree on what is wrong" {
     try project(s, "a", "^20");
     try project(s, "old", "^16");
     try s.write("ex/mix.exs", "elixir: \"~> 1.15\"");
-    try s.write("grynz.toml", try std.fmt.allocPrint(s.arena.allocator(), "[tools]\nnpm = '{s}'\n", .{paths.fake}));
+    try s.write("grynz.toml", try std.fmt.allocPrint(s.arena.allocator(), "[tools]\nnpm = '{s}'\n", .{s.fake}));
     const report = try s.run(&.{"doctor"});
     try testing.expectEqual(1, report.code);
     try testing.expect(std.mem.indexOf(u8, report.out, "node 20.5.0, wants ^20") != null);

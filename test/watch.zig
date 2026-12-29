@@ -1,5 +1,4 @@
 const std = @import("std");
-const paths = @import("paths");
 const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 const io = testing.io;
@@ -29,7 +28,7 @@ test "watch reruns on changes, and only then" {
     const log = try s.tmp.dir.createFile(io, ".home/log.txt", .{});
     defer log.close(io);
     var child = try std.process.spawn(io, .{
-        .argv = &.{ paths.grynz, "watch", "build" },
+        .argv = &.{ s.grynz, "watch", "build" },
         .cwd = .{ .path = s.root },
         .environ_map = &s.env,
         .stdin = .ignore,

@@ -470,7 +470,7 @@ test "CMake programs are found through its file API" {
     try s.write(reply ++ "m.json", "{\"configurations\":[{\"name\":\"Release\",\"targets\":[{\"jsonFile\":\"none.json\"}]},{\"name\":\"Debug\",\"targets\":[{\"jsonFile\":\"lib.json\"},{\"jsonFile\":\"app.json\"},{\"jsonFile\":\"dep.json\"}]}]}");
     try s.write(reply ++ "lib.json", "{\"name\":\"lib\",\"type\":\"STATIC_LIBRARY\"}");
     const target = "{{\"name\":\"{s}\",\"type\":\"EXECUTABLE\",\"paths\":{{\"source\":\"{s}\"}},\"artifacts\":[{{\"path\":{f}}}]}}";
-    const fake = std.json.fmt(@import("paths").fake, .{});
+    const fake = std.json.fmt(s.fake, .{});
     try s.write(reply ++ "app.json", try std.fmt.allocPrint(a, target, .{ "app", ".", fake }));
     try s.write(reply ++ "dep.json", try std.fmt.allocPrint(a, target, .{ "protoc", "build/_deps/protobuf", fake }));
     try s.expect(&.{ "run", "--", "x y" }, 0, "fake: [x y]\n");

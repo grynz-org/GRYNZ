@@ -2,7 +2,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const paths = @import("paths");
 const Sandbox = @import("harness.zig").Sandbox;
 const testing = std.testing;
 const io = testing.io;
@@ -42,7 +41,7 @@ fn archive(s: *Sandbox, name: []const u8) ![]const u8 {
     const a = s.arena.allocator();
     try s.tmp.dir.createDirPath(io, name);
     const program = try std.fmt.allocPrint(a, "{s}/grynz{s}", .{ name, exe });
-    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), paths.fake, s.tmp.dir, program, io, .{});
+    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), s.fake, s.tmp.dir, program, io, .{});
     const file = try std.fmt.allocPrint(a, "{s}{s}", .{ name, ending });
     // Only the tar that comes with Windows can write zip files.
     const tar = if (windows) try std.fs.path.join(a, &.{ s.env.get("SystemRoot").?, "System32", "tar.exe" }) else "tar";
@@ -71,7 +70,7 @@ test "upgrade replaces the program, but only with one that is right" {
     const a = s.arena.allocator();
     const own = try std.fmt.allocPrint(a, "bin/grynz{s}", .{exe});
     try s.tmp.dir.createDirPath(io, "bin");
-    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), paths.grynz, s.tmp.dir, own, io, .{});
+    try std.Io.Dir.copyFile(std.Io.Dir.cwd(), s.grynz, s.tmp.dir, own, io, .{});
     const original = try s.tmp.dir.readFileAlloc(io, own, a, .limited(256 << 20));
 
     const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
