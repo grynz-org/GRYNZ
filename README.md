@@ -28,6 +28,7 @@ It does not replace Cargo, npm or Gradle. It works out which of them applies, ru
 | `grynz run [file\|dir] [args]` | Run a source file or the project |
 | `grynz test [dir]` | Run the project's tests |
 | `grynz lint [dir]` | Look for problems with the project's linter |
+| `grynz fix [dir]` | Let the project's linter repair what it can |
 | `grynz fmt [dir]` | Format the code with the project's formatter; `--check` only reports |
 | `grynz clean [dir]` | Delete what builds have produced |
 | `grynz deps [dir]` | Install the project's dependencies |
@@ -120,32 +121,34 @@ grynz build --target windows-arm64 hello.c
 
 Linux programs from Zig, C, C++ and Rust are static and use musl, so they do not depend on the distribution. CMake projects go to a directory per target, such as `build/linux-x64`.
 
-### Linting, formatting and cleaning
+### Linting, fixing, formatting and cleaning
 
 GRYNZ uses what the project has set up, and does not pick a linter or formatter for you.
 
-| Project | `lint` | `fmt` |
-| --- | --- | --- |
-| Cargo | Clippy | rustfmt |
-| Go | golangci-lint if configured, else `go vet` | `go fmt` |
-| Node.js | the `lint` script, else ESLint, Biome or oxlint | the formatting script, else Prettier, Biome or oxfmt |
-| Python | Ruff or Flake8, if configured | Black or Ruff, if configured |
-| Zig | – | `zig fmt` |
-| Maven | Checkstyle, if configured | Spotless, if configured |
-| Gradle | detekt or ktlint, if configured | Spotless or ktlint, if configured |
-| Mix | Credo, if it is a dependency | `mix format` |
-| Rebar3 | rebar3_lint, if configured | erlfmt, if configured |
-| .NET | – | `dotnet format`, or CSharpier if it is one of the project's tools |
-| PHP | the `lint` script, else PHPStan, Psalm or PHP_CodeSniffer, if configured | the formatting script, else Pint or PHP-CS-Fixer |
-| Ruby | RuboCop or Standard | the same |
+| Project | `lint` | `fix` | `fmt` |
+| --- | --- | --- | --- |
+| Cargo | Clippy | `cargo clippy --fix` | rustfmt |
+| Go | golangci-lint if configured, else `go vet` | golangci-lint if configured, else `go fix` | `go fmt` |
+| Node.js | the `lint` script, else ESLint, Biome or oxlint | the `lint:fix` or `fix` script, else ESLint, Biome or oxlint | the formatting script, else Prettier, Biome or oxfmt |
+| Python | Ruff or Flake8, if configured | Ruff, if configured | Black or Ruff, if configured |
+| Zig | – | – | `zig fmt` |
+| Maven | Checkstyle, if configured | – | Spotless, if configured |
+| Gradle | detekt or ktlint, if configured | ktlint or detekt, if configured | Spotless or ktlint, if configured |
+| Mix | Credo, if it is a dependency | – | `mix format` |
+| Rebar3 | rebar3_lint, if configured | – | erlfmt, if configured |
+| .NET | – | `dotnet format style`, then `analyzers` | `dotnet format`, or CSharpier if it is one of the project's tools |
+| PHP | the `lint` script, else PHPStan, Psalm or PHP_CodeSniffer, if configured | the `lint:fix` or `fix` script, else PHP_CodeSniffer, if configured | the formatting script, else Pint or PHP-CS-Fixer |
+| Ruby | RuboCop or Standard | the same | the same |
 
 `lint` only reports. A `lint` script that changes files, such as `eslint . --fix`, is passed over in favour of the linter itself.
+
+`fix` changes your source files, with the fixes the linter considers safe unless the project says otherwise. A `lint` script that changes files counts as a fixer. What is left for you is printed, and most linters then exit with an error. Commit first, so that `git diff` shows what was changed; Cargo insists on it, unless you add `-- --allow-dirty`. Where there is no fixer, GRYNZ says so and changes nothing.
 
 `clean` runs the build tool's own command, or the `clean` script of a Node.js project. For Zig and CMake it deletes the build directories. It also deletes the `outputs` listed in `grynz.toml`, but never anything outside the project or containing files that git tracks. `--dry-run` shows what would go.
 
 ## Repositories with several projects
 
-With `--all`, the commands `build`, `test`, `lint`, `fmt`, `clean` and `deps` cover every project. GRYNZ finds them, reads the local dependencies in their manifests, and works through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Directories such as `node_modules`, `vendor`, `fixtures` and `templates` are not searched. Name directories to run only those and what they need: `grynz build --all apps/web`.
+With `--all`, the commands `build`, `test`, `lint`, `fix`, `fmt`, `clean` and `deps` cover every project. GRYNZ finds them, reads the local dependencies in their manifests, and works through them in order, in parallel where possible. Projects that depend on a failed one are skipped. Directories such as `node_modules`, `vendor`, `fixtures` and `templates` are not searched. Name directories to run only those and what they need: `grynz build --all apps/web`.
 
 ### Only what changed
 
