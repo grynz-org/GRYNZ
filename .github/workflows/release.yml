@@ -10,11 +10,30 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    uses: ./.github/workflows/test.yml
+  # The tests already ran when this commit was pushed to main. This waits for
+  # them if necessary, instead of running them again.
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Wait until the tests on main have passed for this commit
+        run: |
+          while true; do
+            result=$(gh run list --workflow test.yml --branch main --event push --commit "$GITHUB_SHA" --limit 1 --json status,conclusion --jq '.[] | .status + " " + .conclusion')
+            case "$result" in
+              "completed success") echo "The tests passed."; exit 0 ;;
+              completed*) echo "::error::The tests on main did not pass for this commit ($result). Re-run them, then re-run this."; exit 1 ;;
+              *) echo "Waiting for the tests on main (${result:-not started})"; sleep 20 ;;
+            esac
+          done
 
   build:
-    needs: test
+    needs: tested
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
