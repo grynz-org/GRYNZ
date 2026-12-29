@@ -13,9 +13,24 @@ grynz setup                 # install the toolchains and dependencies a reposito
 
 It does not replace Cargo, npm or Gradle. It works out which of them applies, runs it, and gives you back its output and exit status. `--dry-run` always shows the exact commands.
 
-> **Alpha.** This page describes the source code on `main`. The published `v0.7.0-alpha` binaries are older and only handle single files, so [build from source](#build-from-source) to get what is described here.
+> **Preview.** Commands and settings may still change between versions. `v0.7.0-alpha` and older only handle single files.
 
 [Releases](https://github.com/grynz-org/GRYNZ/releases) · [Website source](https://github.com/grynz-org/grynz-docs) · [Report an issue](https://github.com/grynz-org/GRYNZ/issues)
+
+## Install
+
+Download the file for your computer from the [releases page](https://github.com/grynz-org/GRYNZ/releases), unpack it, and put `grynz` in a directory on your PATH. It is a single program of about 2 MB with nothing else to install.
+
+| Computer | File ends with |
+| --- | --- |
+| Windows, most PCs | `x86_64-windows.zip` |
+| Windows on ARM | `aarch64-windows.zip` |
+| Mac with Apple silicon | `aarch64-macos.tar.gz` |
+| Mac with Intel | `x86_64-macos.tar.gz` |
+| Linux, x64 | `x86_64-linux.tar.gz` |
+| Linux on ARM | `aarch64-linux.tar.gz` |
+
+The programs are not signed yet. If macOS refuses to open it, run `xattr -d com.apple.quarantine grynz` once. Later, `grynz upgrade` fetches the newest release. You can also [build it from source](#build-from-source).
 
 ## Commands
 
@@ -247,7 +262,7 @@ cd GRYNZ
 zig build -Doptimize=safe
 ```
 
-The program is `zig-out/bin/grynz` (`grynz.exe` on Windows). It is a single file of about 2 MB with nothing else to install. Put it in a directory on your PATH.
+The program is `zig-out/bin/grynz` (`grynz.exe` on Windows). Put it in a directory on your PATH.
 
 ```sh
 zig build test        # unit tests
