@@ -19,6 +19,8 @@ pub const Step = struct {
     /// For checkers that report problems but still exit with success, such as
     /// `gofmt -l`: any output counts as a failure.
     must_be_silent: bool = false,
+    /// An exit status other than 0 that this tool uses for success.
+    also_success: ?u32 = null,
     /// For programs whose path is only known once the steps before have run.
     locate: ?Locate = null,
 

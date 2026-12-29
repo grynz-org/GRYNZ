@@ -103,13 +103,15 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
                 },
             }) };
         },
-        .fmt, .lint => {
-            const tool = try checker(ctx, r.dir, doc, r.action) orelse return if (r.action == .fmt)
+        .fmt, .lint, .fix => {
+            const tool = try checker(ctx, r.dir, doc, r.action) orelse return if (r.action == .fix)
+                ctx.inapplicable("this Python project sets up no linter that can fix what it finds (Ruff)", .{})
+            else if (r.action == .fmt)
                 ctx.inapplicable("this Python project sets up no formatter GRYNZ knows (Ruff or Black)", .{})
             else
                 ctx.inapplicable("this Python project sets up no linter GRYNZ knows (Ruff or Flake8)", .{});
             const args: []const []const u8 = switch (tool) {
-                .ruff => if (r.action == .lint) &.{ "check", "." } else if (r.check) &.{ "format", "--check", "." } else &.{ "format", "." },
+                .ruff => if (r.action == .lint) &.{ "check", "." } else if (r.action == .fix) &.{ "check", "--fix", "." } else if (r.check) &.{ "format", "--check", "." } else &.{ "format", "." },
                 .black => if (r.check) &.{ "--check", "." } else &.{"."},
                 .flake8 => &.{},
             };
@@ -156,7 +158,7 @@ fn runTool(ctx: *Context, r: eco.Request, manager: Manager, name: []const u8, ar
 
 /// These tools work on everything below the directory they start in.
 fn covers(ctx: *Context, dir: []const u8, action: eco.Action) Error!bool {
-    if (action != .fmt and action != .lint) return false;
+    if (action != .fmt and action != .lint and action != .fix) return false;
     return try checker(ctx, dir, try eco.readToml(ctx, dir, "pyproject.toml") orelse .null, action) != null;
 }
 

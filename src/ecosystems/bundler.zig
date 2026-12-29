@@ -55,12 +55,12 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             return ctx.inapplicable("cannot tell how to test this Ruby project: no RSpec and no \"test\" task in a Rakefile", .{});
         },
         .run => return run(ctx, r, rails),
-        .lint, .fmt => {
+        .lint, .fix, .fmt => {
             if (eco.contains(try gemfile(ctx, r.dir), "\"standard\"") or eco.contains(try gemfile(ctx, r.dir), "'standard'") or try ctx.existsIn(r.dir, ".standard.yml"))
-                return exec(ctx, r, if (r.action == .fmt and !r.check) &.{ "standardrb", "--fix" } else &.{"standardrb"}, "Standard is set up");
+                return exec(ctx, r, if (r.action != .lint and !r.check) &.{ "standardrb", "--fix" } else &.{"standardrb"}, "Standard is set up");
             if (try ctx.existsIn(r.dir, ".rubocop.yml") or try uses(ctx, r.dir, "rubocop"))
-                return exec(ctx, r, if (r.action == .lint) &.{"rubocop"} else if (r.check) &.{ "rubocop", "--only", "Layout" } else &.{ "rubocop", "--fix-layout" }, "RuboCop is set up");
-            return ctx.inapplicable("this Ruby project sets up no {s} GRYNZ knows (RuboCop or Standard)", .{if (r.action == .lint) "linter" else "formatter"});
+                return exec(ctx, r, if (r.action == .lint) &.{"rubocop"} else if (r.action == .fix) &.{ "rubocop", "-a" } else if (r.check) &.{ "rubocop", "--only", "Layout" } else &.{ "rubocop", "--fix-layout" }, "RuboCop is set up");
+            return ctx.inapplicable("this Ruby project sets up no {s} GRYNZ knows (RuboCop or Standard)", .{if (r.action == .fmt) "formatter" else "linter"});
         },
         .clean => {
             if (eco.contains(rakefile, "bundler/gem_tasks")) return exec(ctx, r, &.{ "rake", "clobber" }, "Bundler's gem tasks");

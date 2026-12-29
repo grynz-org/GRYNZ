@@ -37,6 +37,8 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .@"test" => &.{"test"},
         .run => &.{ "start", "serve", "dev" },
         .lint => &.{ "lint", "analyse", "analyze", "phpstan" },
+        // A "lint" that changes files is a fixer by another name.
+        .fix => &.{ "lint:fix", "lint-fix", "fix:lint", "fix-lint", "fix", "lint" },
         .fmt => if (r.check) &.{ "format:check", "check-format", "cs-check", "cs:check", "check-cs" } else &.{ "format", "fmt", "cs-fix", "cs:fix", "fix-cs" },
         .clean => &.{"clean"},
     };
@@ -44,6 +46,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         const text = try scriptText(ctx, doc, name, 0) orelse continue;
         // Names do not settle what a script does. Laravel's "lint" reformats.
         if (r.action == .lint and changesFiles(text)) continue;
+        if (r.action == .fix and std.mem.eql(u8, name, "lint") and !changesFiles(text)) continue;
         if (r.action == .fmt and !r.check and onlyChecks(text)) continue;
         return script(ctx, r, name);
     }
@@ -57,8 +60,20 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             // Without a configuration these do not know what to look at.
             for ([_][]const u8{ "phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon" }) |name| if (try ctx.existsIn(r.dir, name)) return installed(ctx, r, doc, "phpstan", &.{"analyse"});
             for ([_][]const u8{ "psalm.xml", "psalm.xml.dist" }) |name| if (try ctx.existsIn(r.dir, name)) return installed(ctx, r, doc, "psalm", &.{});
-            for ([_][]const u8{ "phpcs.xml", "phpcs.xml.dist", ".phpcs.xml", ".phpcs.xml.dist" }) |name| if (try ctx.existsIn(r.dir, name)) return installed(ctx, r, doc, "phpcs", &.{});
+            if (try usesCodeSniffer(ctx, r.dir)) return installed(ctx, r, doc, "phpcs", &.{});
             return ctx.inapplicable("this PHP project sets up no linter GRYNZ knows (PHPStan, Psalm or PHP_CodeSniffer)", .{});
+        },
+        .fix => {
+            if (!try usesCodeSniffer(ctx, r.dir)) return ctx.inapplicable("this PHP project sets up nothing GRYNZ knows that can fix problems (a lint:fix script or PHP_CodeSniffer)", .{});
+            var made = try installed(ctx, r, doc, "phpcbf", &.{});
+            // Up to version 3, status 1 means that everything was fixed.
+            const vendor = toml.string(doc, &.{ "config", "vendor-dir" }) orelse "vendor";
+            if (eco.contains(try ctx.readIn(r.dir, try ctx.print("{s}/squizlabs/php_codesniffer/src/Config.php", .{vendor})), "VERSION = '3.")) {
+                var s = made.steps[0];
+                s.also_success = 1;
+                made.steps = try ctx.arena.dupe(@import("../plan.zig").Step, &.{s});
+            }
+            return made;
         },
         .fmt => {
             if (dependsOn(doc, "laravel/pint")) return installed(ctx, r, doc, "pint", if (r.check) &.{"--test"} else &.{});
@@ -80,6 +95,11 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .deps => unreachable,
     }
     return ctx.inapplicable("cannot tell how to {t} this PHP project: composer.json has no {s} script", .{ r.action, try std.mem.join(ctx.arena, " or ", scripts) });
+}
+
+fn usesCodeSniffer(ctx: *Context, dir: []const u8) !bool {
+    for ([_][]const u8{ "phpcs.xml", "phpcs.xml.dist", ".phpcs.xml", ".phpcs.xml.dist" }) |name| if (try ctx.existsIn(dir, name)) return true;
+    return false;
 }
 
 fn script(ctx: *Context, r: eco.Request, name: []const u8) Error!Plan {

@@ -108,6 +108,12 @@ fn slashed(ctx: *Context, top: []const u8, path: []const u8) ![]const u8 {
     return @import("ecosystem.zig").relative(ctx, top, path);
 }
 
+/// Whether everything in the repository around `dir` is committed.
+pub fn isCommitted(ctx: *Context, dir: []const u8) Error!bool {
+    const top = try repository(ctx, dir) orelse return false;
+    return (try git(ctx, top, &.{ "status", "--porcelain" }) orelse return false).len == 0;
+}
+
 /// The directory at or above `start` that holds .git.
 fn repository(ctx: *Context, start: []const u8) !?[]const u8 {
     var dir = start;

@@ -39,6 +39,16 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .deps => return eco.single(ctx, r, &tools.cargo, &.{ &.{"fetch"}, r.args }, "Cargo.toml"),
         .fmt => return eco.single(ctx, r, &tools.cargo, &.{ &.{"fmt"}, if (r.check) &.{"--check"} else &.{}, r.args }, "rustfmt"),
         .lint => return eco.single(ctx, r, &tools.cargo, &.{ &.{ "clippy", "--all-targets" }, r.args }, "Clippy"),
+        .fix => {
+            // Cargo refuses to touch uncommitted work. With --all that would
+            // include what was fixed a moment ago in other projects.
+            const allow = "--allow-dirty";
+            const given = for (r.args) |arg| {
+                if (std.mem.eql(u8, arg, allow)) break true;
+            } else false;
+            const allowed = r.everything and !given and try @import("../changes.zig").isCommitted(ctx, r.dir);
+            return eco.single(ctx, r, &tools.cargo, &.{ &.{ "clippy", "--fix", "--all-targets" }, if (allowed) &.{allow} else &.{}, r.args }, "Clippy");
+        },
         .clean => return eco.single(ctx, r, &tools.cargo, &.{ &.{"clean"}, r.args }, "Cargo.toml"),
         .run => {
             const doc = try eco.readToml(ctx, r.dir, "Cargo.toml") orelse .null;

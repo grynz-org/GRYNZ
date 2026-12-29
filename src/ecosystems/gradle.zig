@@ -33,6 +33,11 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             if (try anyScript(ctx, r.dir, hasKtlint)) break :task &.{"ktlintCheck"};
             return ctx.inapplicable("no Gradle build script here sets up a linter (detekt or ktlint)", .{});
         },
+        .fix => task: {
+            if (try anyScript(ctx, r.dir, hasKtlint)) break :task &.{"ktlintFormat"};
+            if (try anyScript(ctx, r.dir, mentions("detekt"))) break :task &.{ "detekt", "--auto-correct" };
+            return ctx.inapplicable("no Gradle build script here sets up a linter that can fix what it finds (ktlint or detekt)", .{});
+        },
         .run => task: {
             if (try anyScript(ctx, r.dir, isSpringBoot)) break :task &.{"bootRun"};
             if (try anyScript(ctx, r.dir, isApplication)) break :task &.{"run"};

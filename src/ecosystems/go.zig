@@ -37,10 +37,12 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             return .one(ctx.arena, s, "lists files that 'go fmt' would change");
         },
         .lint => {
-            for ([_][]const u8{ ".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json" }) |name| {
-                if (try eco.fileAbove(ctx, r.dir, name) != null) return eco.single(ctx, r, &tools.golangci, &.{ &.{"run"}, r.args }, name);
-            }
+            if (try linterConfig(ctx, r.dir)) |name| return eco.single(ctx, r, &tools.golangci, &.{ &.{"run"}, r.args }, name);
             return eco.single(ctx, r, &tools.go, &.{ &.{"vet"}, r.args, &.{"./..."} }, "go.mod");
+        },
+        .fix => {
+            if (try linterConfig(ctx, r.dir)) |name| return eco.single(ctx, r, &tools.golangci, &.{ &.{ "run", "--fix" }, r.args }, name);
+            return eco.single(ctx, r, &tools.go, &.{ &.{"fix"}, r.args, &.{"./..."} }, "go.mod");
         },
         .clean => return eco.single(ctx, r, &tools.go, &.{ &.{"clean"}, r.args }, "removes programs built in this directory"),
         .run => {
@@ -56,6 +58,14 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             return .{ .steps = steps, .reason = "go.mod; built separately because 'go run' hides the exit status", .scratch = dir };
         },
     }
+}
+
+/// The settings of golangci-lint, if the project uses it.
+fn linterConfig(ctx: *Context, dir: []const u8) !?[]const u8 {
+    for ([_][]const u8{ ".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json" }) |name| {
+        if (try eco.fileAbove(ctx, dir, name) != null) return name;
+    }
+    return null;
 }
 
 fn choosePackage(ctx: *Context, r: eco.Request) Error![]const u8 {

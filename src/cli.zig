@@ -6,7 +6,7 @@ const Context = @import("context.zig").Context;
 const Exit = @import("context.zig").Exit;
 const Error = @import("context.zig").Error;
 
-pub const Command = enum { info, new, setup, build, run, @"test", lint, fmt, clean, deps, doctor, graph, toolchain, cache, upgrade, completions, help, version };
+pub const Command = enum { info, new, setup, build, run, @"test", lint, fix, fmt, clean, deps, doctor, graph, toolchain, cache, upgrade, completions, help, version };
 
 pub const Options = struct {
     command: Command = .info,
@@ -40,8 +40,8 @@ pub const Options = struct {
     }
 };
 
-const work = [_]Command{ .build, .run, .@"test", .lint, .fmt, .clean, .deps };
-const many = [_]Command{ .build, .@"test", .lint, .fmt, .clean, .deps };
+const work = [_]Command{ .build, .run, .@"test", .lint, .fix, .fmt, .clean, .deps };
+const many = [_]Command{ .build, .@"test", .lint, .fix, .fmt, .clean, .deps };
 const many_or_setup = many ++ [_]Command{.setup};
 const work_or_setup = work ++ [_]Command{.setup};
 
@@ -69,7 +69,7 @@ pub const flags = [_]Flag{
     .{ .long = "--entry", .field = "entry", .commands = &.{.run}, .help = "Erlang function to call (default: main)" },
     .{ .long = "--profile", .short = "-p", .field = "profile", .commands = &work_or_setup, .help = "apply [profile.<name>] from grynz.toml" },
     .{ .long = "--dry-run", .short = "-n", .field = "dry_run", .commands = &(work_or_setup ++ [_]Command{.new}), .help = "show the commands without running them" },
-    .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .lint, .fmt, .clean, .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
+    .{ .long = "--json", .field = "json", .commands = &.{ .info, .build, .run, .@"test", .lint, .fix, .fmt, .clean, .deps, .doctor, .graph }, .help = "machine-readable output; runs nothing" },
     .{ .long = "--languages", .field = "languages", .commands = &.{.doctor}, .help = "check every supported language" },
     .{ .long = "--quiet", .short = "-q", .field = "quiet", .commands = &(work ++ [_]Command{.new}), .help = "do not print the command being run" },
 };
@@ -164,6 +164,7 @@ pub const command_help = [_]struct { []const u8, []const u8, []const u8 }{
     .{ "run", "[file|dir] [args]", "run a source file or the project" },
     .{ "test", "[dir]", "run the project's tests" },
     .{ "lint", "[dir]", "look for problems with the project's linter" },
+    .{ "fix", "[dir]", "let the project's linter repair what it can" },
     .{ "fmt", "[dir]", "format the code with the project's formatter" },
     .{ "clean", "[dir]", "delete what builds have produced" },
     .{ "deps", "[dir]", "install the project's dependencies" },

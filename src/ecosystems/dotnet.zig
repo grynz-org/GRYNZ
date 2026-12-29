@@ -88,6 +88,14 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     const verb: []const u8 = switch (r.action) {
         .run => return run(ctx, r, files, release),
         .lint => return ctx.inapplicable(".NET has no separate linter; its analyzers report while building", .{}),
+        .fix => {
+            // Not `dotnet format` on its own: that also changes the layout,
+            // which is up to `fmt` and maybe another tool.
+            var steps: [2]Step = undefined;
+            for ([_][]const u8{ "style", "analyzers" }, &steps) |part, *s|
+                s.* = try eco.step(ctx, r, &tools.dotnet, &.{ try ctx.arena.dupe([]const u8, &.{ "format", part }), try target(ctx, r, files), r.args });
+            return .{ .steps = try ctx.arena.dupe(Step, &steps), .reason = "what the analyzers of this project report as warnings" };
+        },
         .build => "build",
         .@"test" => "test",
         .clean => "clean",

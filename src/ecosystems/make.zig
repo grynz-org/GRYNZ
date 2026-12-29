@@ -36,6 +36,7 @@ fn wanted(r: eco.Request) []const []const u8 {
         // Not "install", which copies files into the system.
         .deps => &.{ "deps", "dependencies" },
         .lint => &.{"lint"},
+        .fix => &.{ "fix", "lint-fix", "fix-lint" },
         .fmt => if (r.check) &.{ "fmt-check", "format-check", "check-fmt", "check-format" } else &.{ "fmt", "format" },
         .clean => &.{"clean"},
     };

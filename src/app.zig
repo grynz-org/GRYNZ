@@ -268,7 +268,7 @@ fn execute(ctx: *Context, plan: Plan, options: cli.Options, announce: bool) Erro
 
 const verbs = [_]eco.Action{ .build, .run, .@"test", .deps };
 /// Shown only where they mean something.
-const extras = [_]eco.Action{ .lint, .fmt, .clean };
+const extras = [_]eco.Action{ .lint, .fix, .fmt, .clean };
 
 fn writeVerb(ctx: *Context, verb: []const u8, plan: Plan, suffix: []const u8) !void {
     const lines = try plans.describe(ctx, plan);

@@ -96,7 +96,7 @@ pub fn run(ctx: *Context, plan: Plan) Error!Status {
             var child = try spawn(ctx, step, .{});
             break :status try wait(ctx, &child);
         };
-        if (status.success()) continue;
+        if (status.success() or status.code == step.also_success) continue;
         if (result.success()) result = status;
         if (!plan.keep_going) return result;
     }
@@ -200,7 +200,7 @@ pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
             var child = try spawnLogged(ctx, step, log, color);
             break :status try wait(ctx, &child);
         };
-        if (status.success()) continue;
+        if (status.success() or status.code == step.also_success) continue;
         if (result.success()) result = status;
         if (!plan.keep_going) return result;
     }

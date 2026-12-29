@@ -21,6 +21,7 @@ pub const Action = enum {
     @"test",
     deps,
     lint,
+    fix,
     fmt,
     clean,
 
@@ -28,8 +29,14 @@ pub const Action = enum {
     pub fn ordered(action: Action) bool {
         return switch (action) {
             .build, .@"test", .deps, .run => true,
-            .lint, .fmt, .clean => false,
+            .lint, .fix, .fmt, .clean => false,
         };
+    }
+
+    /// Whether a project has to wait for the ones it depends on. Fixers compile
+    /// what they fix, and must not read a project that is just being rewritten.
+    pub fn waits(action: Action) bool {
+        return action.ordered() or action == .fix;
     }
 };
 
@@ -478,7 +485,7 @@ fn combine(ctx: *Context, request: Request, choices: []const Choice) !?Plan {
         .reason = try std.mem.join(ctx.arena, "; ", reasons.items),
         .managed = ctx.managed,
         .remove = remove.items,
-        .keep_going = request.action == .lint or request.check,
+        .keep_going = request.action == .lint or request.action == .fix or request.check,
     };
 }
 

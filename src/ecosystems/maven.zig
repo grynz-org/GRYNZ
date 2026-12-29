@@ -29,6 +29,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
             const goal = checkstyle(try ctx.readIn(r.dir, "pom.xml") orelse "") orelse return ctx.inapplicable("pom.xml does not set up a linter (Checkstyle)", .{});
             break :goal try ctx.arena.dupe([]const u8, &.{if (goal.len == 0) "checkstyle:check" else try ctx.print("checkstyle:check@{s}", .{goal})});
         },
+        .fix => return ctx.inapplicable("GRYNZ knows no linter for Maven that can fix what it finds. Spotless runs with 'grynz fmt'", .{}),
         .run => goal: {
             const pom = try ctx.readIn(r.dir, "pom.xml");
             if (eco.contains(pom, "spring-boot-maven-plugin")) break :goal &.{"spring-boot:run"};

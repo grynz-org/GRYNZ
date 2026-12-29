@@ -39,6 +39,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         },
         .fmt => return ctx.inapplicable("CMake does not know how this project formats its code", .{}),
         .lint => return ctx.inapplicable("CMake has no linter of its own", .{}),
+        .fix => return ctx.inapplicable("CMake has no linter of its own, so there is nothing to fix problems with", .{}),
         .clean => {
             // Only a directory that CMake set up, not any directory of that name.
             const made = try ctx.existsIn(r.dir, "build/CMakeCache.txt") or for (try eco.subdirs(ctx, try ctx.join(&.{ r.dir, "build" }))) |name| {

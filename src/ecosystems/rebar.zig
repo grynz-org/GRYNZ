@@ -25,6 +25,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         else
             return ctx.inapplicable("rebar.config does not set up a formatter (erlfmt)", .{}),
         .lint => if (eco.contains(try ctx.readIn(r.dir, "rebar.config"), "rebar3_lint")) &.{"lint"} else return ctx.inapplicable("rebar.config does not set up a linter (rebar3_lint)", .{}),
+        .fix => return ctx.inapplicable("rebar3_lint, the linter for Erlang, only reports", .{}),
     };
     return eco.single(ctx, r, &tools.rebar3, &.{ task, r.args }, "rebar.config");
 }

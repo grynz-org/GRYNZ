@@ -360,7 +360,7 @@ pub fn schedule(ctx: *Context, w: Workspace, options: RunOptions) Error![]Task {
         try tasks.append(ctx.arena, .{ .node = i, .plan = choice.plan });
     }
     // A project left out still passes its own dependencies on.
-    if (options.action.ordered()) for (tasks.items) |*task| {
+    if (options.action.waits()) for (tasks.items) |*task| {
         var deps: std.ArrayList(usize) = .empty;
         @memset(seen, false);
         try collectDeps(ctx, w, task_of, seen, &deps, task.node);
@@ -436,7 +436,7 @@ const Runner = struct {
             var ready = true;
             for (task.deps) |d| switch (r.tasks[d].state) {
                 .ok, .cached => {},
-                .failed, .skipped => {
+                .failed, .skipped => if (r.options.action.ordered()) {
                     r.skip(task);
                     ready = false;
                     break;
@@ -445,7 +445,7 @@ const Runner = struct {
             };
             if (task.state != .waiting) continue;
             // Findings of a linter are worth seeing for every project.
-            const patient = r.options.keep_going or r.options.action == .lint or r.options.action == .fmt;
+            const patient = r.options.keep_going or r.options.action == .lint or r.options.action == .fix or r.options.action == .fmt;
             const stopping = (r.failed and !patient) or process.interrupts.requested.load(.monotonic);
             if (stopping) {
                 r.skip(task);

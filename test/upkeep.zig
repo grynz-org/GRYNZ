@@ -1,4 +1,4 @@
-//! lint, fmt, clean and --changed.
+//! lint, fix, fmt, clean and --changed.
 
 const std = @import("std");
 const paths = @import("paths");
@@ -47,10 +47,31 @@ const cases = [_]Case{
     .{ .files = &.{.{ "Makefile", "format-check:\nfmt:\n" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format-check]" },
     .{ .files = &.{.{ "mix.exs", "" }}, .argv = &.{ "fmt", "--check" }, .want = "fake: [format] [--check-formatted]" },
     .{ .files = &.{.{ "rebar.config", "{project_plugins, [erlfmt]}." }}, .argv = &.{"fmt"}, .want = "fake: [fmt] [--write]" },
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{"fix"}, .want = "fake: [clippy] [--fix] [--all-targets]\n" },
+    .{ .files = &.{.{ "go.mod", "module a\n" }}, .argv = &.{"fix"}, .want = "fake: [fix] [./...]" },
+    .{ .files = &.{ .{ "go.mod", "module a\n" }, .{ ".golangci.yml", "" } }, .argv = &.{"fix"}, .want = "fake: [run] [--fix]" },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"x\",\"lint:fix\":\"y\"}}" }}, .argv = &.{"fix"}, .want = "[run] [lint:fix]" },
+    // What `lint` passes over because it changes files is what `fix` is for.
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"mine --fix\"}}" }}, .argv = &.{"fix"}, .want = "[run] [lint]" },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"eslint .\"},\"devDependencies\":{\"eslint\":\"9\"}}" }}, .argv = &.{ "fix", "-n" }, .want = "eslint --fix ." },
+    .{ .files = &.{.{ "package.json", "{\"devDependencies\":{\"@biomejs/biome\":\"2\"}}" }}, .argv = &.{ "fix", "-n" }, .want = "biome lint --write" },
+    .{ .files = &.{.{ "package.json", "{\"scripts\":{\"lint\":\"mine\"}}" }}, .argv = &.{"fix"}, .want = "nothing GRYNZ knows that can fix", .code = 2 },
+    .{ .files = &.{ .{ "pyproject.toml", "[tool.ruff]\n[tool.uv]\n" }, .{ "uv.lock", "name = \"ruff\"\n" } }, .argv = &.{"fix"}, .want = "fake: [run] [ruff] [check] [--fix] [.]" },
+    .{ .files = &.{ .{ "pyproject.toml", "" }, .{ ".flake8", "" } }, .argv = &.{"fix"}, .want = "no linter that can fix", .code = 2 },
+    // A Makefile fills the gap here too.
+    .{ .files = &.{ .{ "pyproject.toml", "" }, .{ "Makefile", "fix:\n" } }, .argv = &.{"fix"}, .want = "fake: [fix]" },
+    .{ .files = &.{.{ "build.zig", "" }}, .argv = &.{"fix"}, .want = "nothing to fix problems with", .code = 2 },
+    .{ .files = &.{.{ "build.gradle", "alias(libs.plugins.detekt)" }}, .argv = &.{"fix"}, .want = "fake: [detekt] [--auto-correct]" },
+    .{ .files = &.{.{ "mix.exs", "{:credo, \"1\"}" }}, .argv = &.{"fix"}, .want = "only reports", .code = 2 },
+    .{ .files = &.{.{ "A.csproj", "" }}, .argv = &.{"fix"}, .want = "fake: [format] [style]\nfake: [format] [analyzers]" },
+    .{ .files = &.{.{ "composer.json", "{\"scripts\":{\"lint\":\"pint\"}}" }}, .argv = &.{"fix"}, .want = "fake: [run-script] [lint]" },
+    .{ .files = &.{ .{ "composer.json", "{\"scripts\":{\"lint\":\"pint --test\"}}" }, .{ "phpcs.xml", "" }, .{ "vendor/bin/phpcbf", "" } }, .argv = &.{"fix"}, .want = "fake: [vendor/bin/phpcbf]" },
+    .{ .files = &.{ .{ "Gemfile", "" }, .{ ".rubocop.yml", "" } }, .argv = &.{"fix"}, .want = "fake: [exec] [rubocop] [-a]" },
+    .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "fix", "src/main.rs" }, .want = "works on projects", .code = 2 },
     .{ .files = &.{.{ "Cargo.toml", "" }}, .argv = &.{ "lint", "--check" }, .want = "--check does not apply", .code = 2 },
 };
 
-test "lint, fmt and clean use the project's own tools" {
+test "lint, fix, fmt and clean use the project's own tools" {
     for (cases) |case| {
         const s = try Sandbox.init();
         defer s.deinit();
@@ -122,6 +143,50 @@ fn start(s: *Sandbox) !void {
 fn commit(s: *Sandbox) !void {
     try git(s, &.{ "add", "-A" });
     try git(s, &.{ "commit", "-q", "-m", "x" });
+}
+
+test "fix: PHP_CodeSniffer 3 says 1 when it fixed everything" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("composer.json", "{}");
+    try s.write("phpcs.xml", "");
+    try s.write("vendor/bin/phpcbf", "");
+    const version = "vendor/squizlabs/php_codesniffer/src/Config.php";
+    try s.env.put("FAKE_EXIT", "1");
+    try s.write(version, "const VERSION = '3.10.1';");
+    try s.expect(&.{"fix"}, 0, "[vendor/bin/phpcbf]");
+    try s.expect(&.{ "fix", "--all" }, 0, "1 ok");
+    try s.write(version, "const VERSION = '4.0.0';");
+    try s.expect(&.{"fix"}, 1, "[vendor/bin/phpcbf]");
+    try s.write(version, "const VERSION = '3.10.1';");
+    try s.env.put("FAKE_EXIT", "2");
+    try s.expect(&.{"fix"}, 2, "[vendor/bin/phpcbf]");
+}
+
+test "fix --all: uncommitted work stays protected" {
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try start(s);
+    try s.fakeTools(&all_tools, "");
+    try s.write("a/Cargo.toml", "[package]\nname = 'a'\n");
+    try s.write("b/Cargo.toml", "[package]\nname = 'b'\n[dependencies]\na = { path = '../a' }\n");
+    try s.write("web/package.json", "{\"scripts\":{\"lint:fix\":\"x\"}}");
+    const allow = "--allow-dirty";
+    try hasNot((try s.run(&.{ "fix", "--all", "-n" })).out, allow);
+    try commit(s);
+    const committed = (try s.run(&.{ "fix", "--all", "-n" })).out;
+    try testing.expectEqual(2, std.mem.count(u8, committed, allow));
+    try has(committed, "lint:fix");
+    // Naming one project must not change the ones it depends on.
+    try hasNot((try s.run(&.{ "fix", "--all", "-n", "b" })).out, "a\n  cargo");
+    // Alone there is nothing to get in the way, so Cargo decides by itself.
+    try hasNot((try s.runIn("a", &.{ "fix", "-n" })).out, allow);
+    try testing.expectEqual(2, std.mem.count(u8, (try s.run(&.{ "fix", "--all", "-n", "a", "b", "--", allow })).out, allow));
+    // b waits for a, but problems left in a are no reason to skip it.
+    try has((try s.run(&.{ "fix", "--all", "--json", "a", "b" })).out, "\"after\": [\n      \"a\"");
+    try s.env.put("FAKE_EXIT", "1");
+    try s.expect(&.{ "fix", "--all" }, 1, "0 ok, 0 cached, 3 failed, 0 skipped");
 }
 
 test "clean deletes build output and nothing that git tracks" {

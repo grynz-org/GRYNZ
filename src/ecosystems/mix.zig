@@ -24,6 +24,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .clean => "clean",
         .fmt => "format",
         .lint => if (eco.contains(try ctx.readIn(r.dir, "mix.exs"), "{:credo,")) "credo" else return ctx.inapplicable("mix.exs does not depend on a linter (Credo)", .{}),
+        .fix => return ctx.inapplicable("Credo, the linter for Elixir, only reports", .{}),
         .run => if (eco.contains(try ctx.readIn(r.dir, "mix.exs"), "{:phoenix,")) "phx.server" else "run",
     };
     var s = try eco.step(ctx, r, &tools.mix, &.{ try ctx.arena.dupe([]const u8, &.{task}), if (r.check) &.{"--check-formatted"} else &.{}, r.args });

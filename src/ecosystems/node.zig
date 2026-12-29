@@ -97,25 +97,21 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         return eco.single(ctx, r, specFor(pm.manager), &.{ install, r.args }, "package.json and its lockfile");
     }
     if (r.action == .fmt) return format(ctx, r, doc);
+    if (r.action == .fix) return fix(ctx, r, doc);
     const choices: []const []const u8 = if (r.bin) |name| try ctx.arena.dupe([]const u8, &.{name}) else switch (r.action) {
         .build => &.{"build"},
         .run => &.{ "start", "dev" },
         .@"test" => &.{"test"},
         .lint => &.{"lint"},
         .clean => &.{"clean"},
-        .deps, .fmt => unreachable,
+        .deps, .fix, .fmt => unreachable,
     };
     for (choices) |name| {
         const text = script(doc, name) orelse continue;
         // Vue's "lint" is `eslint . --fix`, but looking for problems must not
         // change files. The linter itself is asked instead, below.
         if (r.action == .lint and changesFiles(text)) continue;
-        const pm = try packageManager(ctx, r.dir);
-        // Only npm needs a separator before script arguments.
-        const separator: []const []const u8 = if (pm.manager == .npm and r.args.len > 0) &.{"--"} else &.{};
-        return eco.single(ctx, r, specFor(pm.manager), &.{
-            &.{ "run", name }, separator, r.args,
-        }, try ctx.print("the \"{s}\" script in package.json", .{name}));
+        return runScript(ctx, r, name);
     }
     if (r.action == .run and r.bin == null) if (toml.string(doc, &.{"main"})) |main| {
         if (try ctx.existsIn(r.dir, main)) return eco.single(ctx, r, &tools.node, &.{ &.{main}, r.args }, "\"main\" in package.json");
@@ -126,11 +122,23 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
     return ctx.inapplicable("package.json has no {s} script", .{try std.mem.join(ctx.arena, " or ", choices)});
 }
 
+fn runScript(ctx: *Context, r: eco.Request, name: []const u8) Error!Plan {
+    const pm = try packageManager(ctx, r.dir);
+    // Only npm needs a separator before script arguments.
+    const separator: []const []const u8 = if (pm.manager == .npm and r.args.len > 0) &.{"--"} else &.{};
+    return eco.single(ctx, r, specFor(pm.manager), &.{ &.{ "run", name }, separator, r.args }, try ctx.print("the \"{s}\" script in package.json", .{name}));
+}
+
 /// Package, program, arguments.
 const linters = [_][]const []const u8{
     &.{ "eslint", "eslint", "." },
     &.{ "@biomejs/biome", "biome", "lint" },
     &.{ "oxlint", "oxlint" },
+};
+const fixers = [_][]const []const u8{
+    &.{ "eslint", "eslint", "--fix", "." },
+    &.{ "@biomejs/biome", "biome", "lint", "--write" },
+    &.{ "oxlint", "oxlint", "--fix" },
 };
 /// Package, arguments to write and arguments to check.
 const formatters = [_]struct { []const u8, []const u8, []const []const u8, []const []const u8 }{
@@ -138,6 +146,18 @@ const formatters = [_]struct { []const u8, []const u8, []const []const u8, []con
     .{ "@biomejs/biome", "biome", &.{ "format", "--write" }, &.{"format"} },
     .{ "oxfmt", "oxfmt", &.{}, &.{"--check"} },
 };
+
+fn fix(ctx: *Context, r: eco.Request, doc: std.json.Value) Error!Plan {
+    if (fixScript(doc)) |name| return runScript(ctx, r, name);
+    for (fixers) |tool| if (dependsOn(doc, tool[0])) return local(ctx, r, tool[1], tool[2..], tool[0]);
+    return ctx.inapplicable("package.json sets up nothing GRYNZ knows that can fix problems (a lint:fix script, ESLint, Biome or oxlint)", .{});
+}
+
+fn fixScript(doc: std.json.Value) ?[]const u8 {
+    for ([_][]const u8{ "lint:fix", "lint-fix", "fix:lint", "fix-lint", "eslint:fix", "fix" }) |name| if (script(doc, name) != null) return name;
+    // A "lint" that changes files is a fixer by another name.
+    return if (changesFiles(script(doc, "lint") orelse return null)) "lint" else null;
+}
 
 /// The repository's own script knows which files to format, so it comes first.
 /// Names do not settle what a script does: "format" often only checks, next to
@@ -148,9 +168,7 @@ fn format(ctx: *Context, r: eco.Request, doc: std.json.Value) Error!Plan {
     for (if (r.check) checking else writing) |name| {
         const text = script(doc, name) orelse continue;
         if (only(text) == !r.check) continue;
-        const pm = try packageManager(ctx, r.dir);
-        const separator: []const []const u8 = if (pm.manager == .npm and r.args.len > 0) &.{"--"} else &.{};
-        return eco.single(ctx, r, specFor(pm.manager), &.{ &.{ "run", name }, separator, r.args }, try ctx.print("the \"{s}\" script in package.json", .{name}));
+        return runScript(ctx, r, name);
     }
     for (formatters) |f| if (dependsOn(doc, f[0])) return local(ctx, r, f[1], if (r.check) f[3] else f[2], f[0]);
     for (if (r.check) writing else checking) |name| if (script(doc, name) != null)
@@ -212,6 +230,9 @@ fn covers(ctx: *Context, dir: []const u8, action: eco.Action) Error!bool {
         .@"test" => script(doc, "test") != null,
         .run => false,
         .lint => script(doc, "lint") != null or for (linters) |tool| {
+            if (dependsOn(doc, tool[0])) break true;
+        } else false,
+        .fix => fixScript(doc) != null or for (fixers) |tool| {
             if (dependsOn(doc, tool[0])) break true;
         } else false,
         .fmt => script(doc, "format") != null or script(doc, "fmt") != null or for (formatters) |f| {

@@ -29,6 +29,7 @@ fn plan(ctx: *Context, r: eco.Request) Error!Plan {
         .deps => return eco.single(ctx, r, &tools.zig, &.{ &.{ "build", "--fetch" }, r.args }, "build.zig.zon"),
         .fmt => return eco.single(ctx, r, &tools.zig, &.{ &.{"fmt"}, if (r.check) &.{"--check"} else &.{}, r.args, &.{"."} }, "build.zig"),
         .lint => return ctx.inapplicable("Zig has no separate linter; the compiler does that job", .{}),
+        .fix => return ctx.inapplicable("Zig has no separate linter, so there is nothing to fix problems with", .{}),
         .clean => return .{ .steps = &.{}, .reason = "Zig has no command for this", .remove = try eco.existing(ctx, r.dir, &.{ ".zig-cache", "zig-cache", "zig-out" }) },
         .run => r.bin orelse "run",
         .@"test" => "test",
