@@ -44,6 +44,8 @@ const Source = struct {
     github: ?Github = null,
     /// Directory holding the executables, inside the unpacked toolchain.
     bin: []const u8 = "",
+    /// Whether the download for Linux only runs on systems with glibc.
+    glibc: bool = false,
 };
 
 /// "{v}" in `file` stands for the version.
@@ -54,31 +56,31 @@ pub const archive_ext = if (os == .windows) ".zip" else ".tar.gz";
 const sources = [_]Source{
     .{ .name = "zig", .about = "Zig, which also compiles C and C++", .tool = &tools.zig, .find = findZig },
     .{ .name = "go", .about = "Go", .tool = &tools.go, .find = findGo, .bin = "bin" },
-    .{ .name = "node", .about = "Node.js and npm; runs JavaScript and TypeScript", .tool = &tools.node, .find = findNode, .bin = if (os == .windows) "" else "bin" },
-    .{ .name = "python", .about = "Python (python-build-standalone)", .tool = &tools.python, .find = findPython, .bin = if (os == .windows) "" else "bin" },
-    .{ .name = "java", .about = "Java JDK (Eclipse Temurin)", .tool = &tools.java, .find = findJava, .bin = if (os == .macos) "Contents/Home/bin" else "bin" },
+    .{ .name = "node", .about = "Node.js and npm; runs JavaScript and TypeScript", .tool = &tools.node, .find = findNode, .glibc = true, .bin = if (os == .windows) "" else "bin" },
+    .{ .name = "python", .about = "Python (python-build-standalone)", .tool = &tools.python, .find = findPython, .glibc = true, .bin = if (os == .windows) "" else "bin" },
+    .{ .name = "java", .about = "Java JDK (Eclipse Temurin)", .tool = &tools.java, .find = findJava, .glibc = true, .bin = if (os == .macos) "Contents/Home/bin" else "bin" },
     .{ .name = "kotlin", .about = "Kotlin compiler; needs java", .tool = &tools.kotlinc, .find = findKotlin, .bin = "bin" },
-    .{ .name = "bun", .about = "Bun", .tool = &tools.bun, .github = .{
+    .{ .name = "bun", .about = "Bun", .tool = &tools.bun, .glibc = true, .github = .{
         .repository = "oven-sh/bun",
         .tag_prefix = "bun-v",
         .file = "bun-" ++ pick("windows", "darwin", "linux") ++ "-" ++ cpu("x64", "aarch64") ++ ".zip",
     } },
-    .{ .name = "pnpm", .about = "pnpm; needs node to run scripts", .tool = &tools.pnpm, .github = .{
+    .{ .name = "pnpm", .about = "pnpm; needs node to run scripts", .tool = &tools.pnpm, .glibc = true, .github = .{
         .repository = "pnpm/pnpm",
         .tag_prefix = "v",
         .file = "pnpm-" ++ pick("win32", "darwin", "linux") ++ "-" ++ cpu("x64", "arm64") ++ archive_ext,
     } },
-    .{ .name = "uv", .about = "uv, for Python projects", .tool = &tools.uv, .github = .{
+    .{ .name = "uv", .about = "uv, for Python projects", .tool = &tools.uv, .glibc = true, .github = .{
         .repository = "astral-sh/uv",
         .tag_prefix = "",
         .file = "uv-" ++ cpu("x86_64", "aarch64") ++ "-" ++ pick("pc-windows-msvc", "apple-darwin", "unknown-linux-gnu") ++ archive_ext,
     } },
-    .{ .name = "cmake", .about = "CMake and CTest", .tool = &tools.cmake, .github = .{
+    .{ .name = "cmake", .about = "CMake and CTest", .tool = &tools.cmake, .glibc = true, .github = .{
         .repository = "Kitware/CMake",
         .tag_prefix = "v",
         .file = "cmake-{v}-" ++ (if (os == .macos) "macos-universal" else pick("windows", "", "linux") ++ "-" ++ (if (os == .windows) cpu("x86_64", "arm64") else cpu("x86_64", "aarch64"))) ++ archive_ext,
     }, .bin = if (os == .macos) "CMake.app/Contents/bin" else "bin" },
-    .{ .name = "dotnet", .about = ".NET SDK, for C#, F# and Visual Basic", .tool = &tools.dotnet, .find = findDotnet },
+    .{ .name = "dotnet", .about = ".NET SDK, for C#, F# and Visual Basic", .tool = &tools.dotnet, .find = findDotnet, .glibc = true },
     .{ .name = "just", .about = "just, for justfiles", .tool = &tools.just, .github = .{
         .repository = "casey/just",
         .tag_prefix = "",
@@ -252,6 +254,9 @@ pub fn installMatching(ctx: *Context, name: []const u8, wanted: ?[]const u8) Err
     const source = for (sources) |s| {
         if (std.mem.eql(u8, s.name, name)) break s;
     } else return ctx.fail(Exit.usage, "GRYNZ cannot install '{s}'. Available:\n{s}", .{ name, try names(ctx) });
+
+    if (os == .linux and source.glibc and usesMusl(ctx))
+        return ctx.fail(Exit.failure, "the {s} that GRYNZ would download needs glibc, but this system uses musl.\n  Install {s} with the system's package manager instead, such as apk.", .{ name, name });
 
     const download = if (source.github) |g| try findGithub(ctx, source.name, g, wanted) else try source.find.?(ctx, wanted);
     const dir = try root(ctx, name);
@@ -447,13 +452,24 @@ fn unpack(ctx: *Context, archive: []const u8, into: []const u8, kind: Kind) !voi
         .tar_gz => {
             const window = try ctx.arena.alloc(u8, std.compress.flate.max_window_len);
             var gz: std.compress.flate.Decompress = .init(&reader.interface, .gzip, window);
-            try std.tar.extract(ctx.io, dir, &gz.reader, .{});
+            std.tar.extract(ctx.io, dir, &gz.reader, .{}) catch |err| {
+                // std does not know hard links, which pnpm's archive has.
+                if (err != error.TarUnsupportedHeader or !try unpackWithTar(ctx, archive, into)) return err;
+            };
         },
         .tar_xz => {
             var xz: std.compress.xz.Decompress = try .init(&reader.interface, ctx.arena, &.{});
             try std.tar.extract(ctx.io, dir, &xz.reader, .{});
         },
     }
+}
+
+/// Unpacks with the system's own tar. The path is relative because some versions
+/// take a drive letter for the name of another computer.
+fn unpackWithTar(ctx: *Context, archive: []const u8, into: []const u8) !bool {
+    const tar = try tools.find(ctx, "tar") orelse return false;
+    const path = try std.fs.path.relativeAlloc(ctx.arena, ctx.cwd, null, into, archive);
+    return process.capture(ctx, &.{ tar, "-x", "-o", "-f", path }, into) != null;
 }
 
 // One function per official index.
@@ -703,7 +719,7 @@ fn installRust(ctx: *Context, wanted: ?[]const u8) Error!void {
         ctx.note("rustup is already installed, using it", .{});
         return runStep(ctx, try tools.program(ctx, rustup), &.{ "toolchain", "install", wanted orelse "stable" });
     }
-    const triple = try ctx.print("{s}-{s}", .{ cpu("x86_64", "aarch64"), pick("pc-windows-msvc", "apple-darwin", "unknown-linux-musl") });
+    const triple = try ctx.print("{s}-{s}", .{ cpu("x86_64", "aarch64"), if (os == .linux and !usesMusl(ctx)) "unknown-linux-gnu" else pick("pc-windows-msvc", "apple-darwin", "unknown-linux-musl") });
     const url = try ctx.print("https://static.rust-lang.org/rustup/dist/{s}/rustup-init{s}", .{ triple, if (os == .windows) ".exe" else "" });
     const sums = try fetchText(ctx, try ctx.print("{s}.sha256", .{url}));
     const dir = try @import("languages.zig").scratchDir(ctx);
@@ -722,6 +738,16 @@ fn installRust(ctx: *Context, wanted: ?[]const u8) Error!void {
     return runStep(ctx, try tools.program(ctx, path), &.{ "-y", "--no-modify-path", "--profile", "minimal", "-c", "rustfmt", "-c", "clippy", "--default-toolchain", wanted orelse "stable" });
 }
 
+/// Whether this Linux system, like Alpine, is built on musl instead of glibc.
+/// Its shell names the loader it needs within the first bytes of the file.
+fn usesMusl(ctx: *Context) bool {
+    const file = std.Io.Dir.cwd().openFile(ctx.io, "/bin/sh", .{}) catch return false;
+    defer file.close(ctx.io);
+    var bytes: [4096]u8 = undefined;
+    const n = file.readPositionalAll(ctx.io, &bytes, 0) catch return false;
+    return std.mem.indexOf(u8, bytes[0..n], "/ld-musl-") != null;
+}
+
 fn runStep(ctx: *Context, tool: tools.Resolved, args: []const []const u8) Error!void {
     const status = try process.run(ctx, .{ .steps = &.{.{ .tool = tool, .args = args }} });
     if (!status.success()) return ctx.fail(Exit.failure, "rustup failed with status {d}", .{status.shellCode()});
@@ -735,22 +761,29 @@ test matches {
     try std.testing.expect(!matches("1.22", "go1.23.0"));
 }
 
-test "unpack tar.xz" {
-    // One file, top/bin/tool, containing "hello".
-    const encoded = "/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/AGNdADobymMnVqOWpTb8YtJBjX5WrHFiBFtTGnG8DsJ0XUPxqxlMgA0McM4IdkVDPRxCtlYLnBuWAaS/ENJ6521ohoCOLq9apjRDTw05oRi4kchw+dsm2+wez6xdGl6/4Xc2P5wAAAAAAucNDNC8DeoAAX+AUAAAAPnUykOxxGf7AgAAAAAEWVo=";
-    var bytes: [std.base64.standard.Decoder.calcSizeForSlice(encoded) catch unreachable]u8 = undefined;
-    try std.base64.standard.Decoder.decode(&bytes, encoded);
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const io = std.testing.io;
-    var env: std.process.Environ.Map = .init(arena.allocator());
-    var nothing: std.Io.Writer.Discarding = .init(&.{});
-    const dir = try tmp.dir.realPathFileAlloc(io, ".", arena.allocator());
-    var ctx: Context = .{ .arena = arena.allocator(), .io = io, .env = &env, .cwd = dir, .home = dir, .out = &nothing.writer, .err = &nothing.writer };
-    try tmp.dir.writeFile(io, .{ .sub_path = "a.tar.xz", .data = &bytes });
-    try tmp.dir.createDirPath(io, "out");
-    try unpack(&ctx, try ctx.join(&.{ dir, "a.tar.xz" }), try ctx.join(&.{ dir, "out" }), .tar_xz);
-    try std.testing.expectEqualStrings("hello", (try ctx.readIn(dir, "out/top/bin/tool")).?);
+test unpack {
+    const cases = [_]struct { Kind, []const u8, []const u8 }{
+        // One file, top/bin/tool, containing "hello".
+        .{ .tar_xz, "top/bin/tool", "/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/AGNdADobymMnVqOWpTb8YtJBjX5WrHFiBFtTGnG8DsJ0XUPxqxlMgA0McM4IdkVDPRxCtlYLnBuWAaS/ENJ6521ohoCOLq9apjRDTw05oRi4kchw+dsm2+wez6xdGl6/4Xc2P5wAAAAAAucNDNC8DeoAAX+AUAAAAPnUykOxxGf7AgAAAAAEWVo=" },
+        // The same in top/a, and top/b as a hard link to it.
+        .{ .tar_gz, "top/b", "H4sIAAAAAAAC/yvJL9BPZKAtMAACMxMTMA0E6DQQmCKxQeJm5kAhBQMGOoDS4pLEIqCVDCMTZKTm5OQzjIKRCkqA+T9pwPM/OtvczASY/w1L6FA4jfD8PwpGwSgYBaNgZAIAcQv74AAMAAA=" },
+    };
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const io = std.testing.io;
+        const bytes = try a.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(case[2]));
+        try std.base64.standard.Decoder.decode(bytes, case[2]);
+        var env = try std.testing.environ.createMap(a);
+        var nothing: std.Io.Writer.Discarding = .init(&.{});
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+        var ctx: Context = .{ .arena = a, .io = io, .env = &env, .cwd = dir, .home = dir, .out = &nothing.writer, .err = &nothing.writer };
+        try tmp.dir.writeFile(io, .{ .sub_path = "archive", .data = bytes });
+        try tmp.dir.createDirPath(io, "out");
+        try unpack(&ctx, try ctx.join(&.{ dir, "archive" }), try ctx.join(&.{ dir, "out" }), case[0]);
+        try std.testing.expectEqualStrings("hello", (try ctx.readIn(dir, try ctx.join(&.{ "out", case[1] }))).?);
+    }
 }

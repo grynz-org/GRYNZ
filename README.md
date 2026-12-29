@@ -190,7 +190,7 @@ grynz toolchain install node@22     # the newest 22.x, and make it the default
 grynz toolchain list
 ```
 
-Zig, Go, Node.js, Python, Java, Kotlin, Bun, pnpm, uv, CMake, .NET and just come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published checksum before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. The Linux builds of Python and Node.js need glibc.
+Zig, Go, Node.js, Python, Java, Kotlin, Bun, pnpm, uv, CMake, .NET and just come from official releases (Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), Java from [Eclipse Temurin](https://adoptium.net)). Each download must match its published checksum before it is unpacked. They live in GRYNZ's own directory, are used only by GRYNZ, and do not change your PATH. On Linux they need glibc, except for Zig, Go and just. On Alpine and other systems with musl, install the rest with the system's package manager.
 
 Rust is the exception: `grynz toolchain install rust` uses `rustup`, installing it first if necessary, in its usual place in your home directory.
 
