@@ -84,6 +84,15 @@ pub fn ready(ctx: *Context, step: Step) Error!Step {
     return locate.find(ctx, step, locate);
 }
 
+fn accepts(step: Step, status: Status) bool {
+    if (status.success()) return true;
+    const other = step.also_success orelse return false;
+    return switch (status) {
+        .code => |code| code == other,
+        .signal => false,
+    };
+}
+
 /// Runs each step in order and stops at the first one that fails.
 pub fn run(ctx: *Context, plan: Plan) Error!Status {
     try check(ctx, plan);
@@ -96,7 +105,7 @@ pub fn run(ctx: *Context, plan: Plan) Error!Status {
             var child = try spawn(ctx, step, .{});
             break :status try wait(ctx, &child);
         };
-        if (status.success() or status.code == step.also_success) continue;
+        if (accepts(step, status)) continue;
         if (result.success()) result = status;
         if (!plan.keep_going) return result;
     }
@@ -200,7 +209,7 @@ pub fn runLogged(ctx: *Context, plan: Plan, log: std.Io.File) Error!Status {
             var child = try spawnLogged(ctx, step, log, color);
             break :status try wait(ctx, &child);
         };
-        if (status.success() or status.code == step.also_success) continue;
+        if (accepts(step, status)) continue;
         if (result.success()) result = status;
         if (!plan.keep_going) return result;
     }

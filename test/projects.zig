@@ -479,3 +479,19 @@ test "CMake programs are found through its file API" {
     try s.write(reply ++ "dep.json", try std.fmt.allocPrint(a, target, .{ "tool", "tools", fake }));
     try s.expect(&.{"run"}, 2, "Pick one with --bin: app, tool");
 }
+
+test "a tool stopped by a signal" {
+    // Windows has none.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const s = try Sandbox.init();
+    defer s.deinit();
+    try s.fakeTools(&all_tools, "");
+    try s.write("Cargo.toml", "");
+    try s.env.put("FAKE_KILLED", "1");
+    for ([_][]const []const u8{ &.{ s.grynz, "build" }, &.{ s.grynz, "build", "--all" } }) |argv| {
+        const result = try std.process.run(s.arena.allocator(), std.testing.io, .{ .argv = argv, .cwd = .{ .path = s.root }, .environ_map = &s.env });
+        errdefer std.debug.print("{any}\n{s}{s}\n", .{ result.term, result.stdout, result.stderr });
+        // Whoever called GRYNZ sees the same end.
+        try std.testing.expectEqual(std.posix.SIG.TERM, result.term.signal);
+    }
+}

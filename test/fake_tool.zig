@@ -34,5 +34,8 @@ pub fn main(init: std.process.Init) !void {
         const file: std.Io.File = if (i % 2 == 0) .stdout() else .stderr();
         try file.writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "line {d}\n", .{i}));
     };
+    if (@import("builtin").os.tag != .windows and env.get("FAKE_KILLED") != null) {
+        try std.posix.kill(std.posix.system.getpid(), .TERM);
+    }
     if (env.get("FAKE_EXIT")) |code| std.process.exit(try std.fmt.parseInt(u8, code, 10));
 }
