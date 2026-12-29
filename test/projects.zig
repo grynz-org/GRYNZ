@@ -23,6 +23,7 @@ const cases = [_]Case{
     .{ .files = &.{ .{ "package.json", "{\"scripts\":{\"build\":\"x\"}}" }, .{ "yarn.lock", "" }, .{ "package-lock.json", "" } }, .action = "build", .want = "has both package-lock.json and yarn.lock", .code = 2 },
     .{ .files = &.{ .{ "package.json", "{\"packageManager\":\"yarn@4\",\"scripts\":{\"build\":\"x\"}}" }, .{ "yarn.lock", "" }, .{ "package-lock.json", "" } }, .action = "build", .want = "fake: [run] [build]" },
     .{ .files = &.{ .{ "pyproject.toml", "[project]\nname='a'\n[project.scripts]\nserve='a:b'\n" }, .{ "uv.lock", "" } }, .action = "run", .want = "fake: [run] [serve]" },
+    .{ .files = &.{.{ "pyproject.toml", "[project.scripts]\nserve='a:b'\n[build-system]\nbuild-backend='uv_build'\n" }}, .action = "run", .want = "fake: [run] [serve]" },
     .{ .files = &.{ .{ "pyproject.toml", "[tool.pytest.ini_options]\n" }, .{ "poetry.lock", "" } }, .action = "test", .want = "fake: [run] [python] [-m] [pytest]" },
     .{ .files = &.{ .{ "requirements.txt", "flask\n" }, .{ "app.py", "" } }, .action = "run", .want = "fake: [app.py]" },
     .{ .files = &.{ .{ "requirements.txt", "" }, .{ "tests/test_a.py", "" } }, .action = "test", .want = "fake: [-m] [unittest] [discover] [-s] [tests]" },

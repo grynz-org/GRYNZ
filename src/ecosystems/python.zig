@@ -23,6 +23,8 @@ const Manager = enum { uv, poetry, plain };
 
 fn managerFor(ctx: *Context, dir: []const u8, doc: std.json.Value) Error!Manager {
     if (try ctx.existsIn(dir, "uv.lock") or toml.get(doc, &.{ "tool", "uv" }) != null) return .uv;
+    // What `uv init` writes; uv adds its lockfile later.
+    if (std.mem.eql(u8, toml.string(doc, &.{ "build-system", "build-backend" }) orelse "", "uv_build")) return .uv;
     if (try ctx.existsIn(dir, "poetry.lock") or toml.get(doc, &.{ "tool", "poetry" }) != null) return .poetry;
     return .plain;
 }
@@ -179,6 +181,7 @@ fn runPlan(ctx: *Context, r: eco.Request, manager: Manager, doc: std.json.Value)
     for ([_][]const u8{ "main.py", "app.py", "__main__.py", "src/main.py" }) |name| {
         if (try ctx.existsIn(r.dir, name)) return inEnvironment(ctx, r, manager, try ctx.arena.dupe([]const u8, &.{name}), "the conventional entry file");
     }
+    if (names.len == 1) return ctx.inapplicable("'{s}' is not installed in this project's virtual environment. Try:  grynz deps", .{names[0]});
     return ctx.inapplicable("cannot tell how to run this Python project: no [project.scripts], main.py or app.py", .{});
 }
 
