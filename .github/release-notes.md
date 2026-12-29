@@ -1,4 +1,4 @@
-<!-- 0.8.0-alpha -->
+<!-- 0.8.0-beta -->
 GRYNZ has been rebuilt. It used to compile single files. Now it also builds, runs, tests and looks after whole projects, with the tools they already use.
 
 ## Install

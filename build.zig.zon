@@ -1,7 +1,7 @@
 .{
     .name = .GRYNZ,
     // The only place the version is written; build.zig passes it to the program.
-    .version = "0.8.0-alpha",
+    .version = "0.8.0-beta",
     .fingerprint = 0xcbdc7b3367b83b32,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},

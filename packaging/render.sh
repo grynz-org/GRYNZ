@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fills in the package descriptions for one release. It submits nothing.
 #
-#   packaging/render.sh 0.8.0-alpha path/to/SHA256SUMS out
+#   packaging/render.sh 0.8.0-beta path/to/SHA256SUMS out
 set -euo pipefail
 [ $# -eq 3 ] || { sed -n '2,4p' "$0"; exit 2; }
 version=$1 sums=$2 out=$3

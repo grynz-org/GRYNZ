@@ -1,6 +1,6 @@
 name: release
 
-# Pushing a tag such as v0.8.0-alpha builds every platform and prepares a draft
+# Pushing a tag such as v0.8.0-beta builds every platform and prepares a draft
 # release. Nothing is public until someone publishes the draft.
 on:
   push:
