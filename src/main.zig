@@ -74,6 +74,7 @@ test {
     _ = app;
     _ = @import("target.zig");
     _ = @import("upgrade.zig");
+    _ = @import("completions.zig");
     _ = @import("toml.zig");
     _ = @import("version.zig");
     _ = @import("plan.zig");

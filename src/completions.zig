@@ -21,6 +21,15 @@ const options = blk: {
     break :blk text;
 };
 
+/// Text between single quotes, in a way that both Zsh and Fish understand.
+const Quoted = struct {
+    text: []const u8,
+
+    pub fn format(self: Quoted, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (self.text) |c| if (c == '\'') try w.writeAll("'\\''") else try w.writeByte(c);
+    }
+};
+
 pub fn write(w: *std.Io.Writer, shell: Shell) !void {
     switch (shell) {
         .bash => try w.writeAll("_grynz() {\n" ++
@@ -37,7 +46,7 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
             "}\ncomplete -o filenames -F _grynz grynz\n"),
         .zsh => {
             try w.writeAll("#compdef grynz\n_grynz() {\n  local -a commands options\n  commands=(\n");
-            for (cli.command_help) |c| try w.print("    '{s}:{s}'\n", .{ c[0], c[2] });
+            for (cli.command_help) |c| try w.print("    '{s}:{f}'\n", .{ c[0], Quoted{ .text = c[2] } });
             try w.writeAll("  )\n  options=(" ++ options ++ ")\n" ++
                 "  if (( CURRENT == 2 )); then _describe command commands; return; fi\n" ++
                 "  case \"${words[2]}\" in\n" ++
@@ -50,11 +59,11 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
                 "  esac\n}\ncompdef _grynz grynz\n");
         },
         .fish => {
-            for (cli.command_help) |c| try w.print("complete -c grynz -n __fish_use_subcommand -f -a {s} -d '{s}'\n", .{ c[0], c[2] });
+            for (cli.command_help) |c| try w.print("complete -c grynz -n __fish_use_subcommand -f -a {s} -d '{f}'\n", .{ c[0], Quoted{ .text = c[2] } });
             for (cli.flags) |f| {
                 try w.print("complete -c grynz -l {s}", .{f.long[2..]});
                 if (f.short) |s| try w.print(" -s {s}", .{s[1..]});
-                try w.print(" -d '{s}'\n", .{f.help});
+                try w.print(" -d '{f}'\n", .{Quoted{ .text = f.help }});
             }
             try w.writeAll("complete -c grynz -n '__fish_seen_subcommand_from new' -f -a '" ++ kinds ++ "'\n" ++
                 "complete -c grynz -n '__fish_seen_subcommand_from toolchain' -f -a 'list install remove'\n" ++
@@ -72,5 +81,15 @@ pub fn write(w: *std.Io.Writer, shell: Shell) !void {
             "    elseif ($position -eq 2 -and $words[1] -eq 'completions') { 'bash', 'zsh', 'fish', 'powershell' }\n" ++
             "  $choices | Where-Object { $_ -like \"$word*\" } | ForEach-Object {\n" ++
             "    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n  }\n}\n"),
+    }
+}
+
+test "an apostrophe in a description does not end the quotes" {
+    for ([_]Shell{ .zsh, .fish }) |shell| {
+        var buffer: [16 * 1024]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buffer);
+        try write(&w, shell);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "run the project'\\''s tests") != null);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "project's") == null);
     }
 }
